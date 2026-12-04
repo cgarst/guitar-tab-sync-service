@@ -4,12 +4,14 @@ Uses tests/fake_upstream and tests/fake_stemdeck.py. The pack is also validated 
 MusicPackSpec repository, which is cloned once into the system temp directory (needs git, node 22+, npm and network;
 the validation is skipped when any is missing)."""
 import urllib.request
-import fcntl, hashlib, json, os, shutil, socket, subprocess, sys, tempfile, time, unittest, zipfile
+import hashlib, json, os, shutil, socket, subprocess, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 FAKE_UP = ROOT / "tests" / "fake_upstream_raw"
+sys.path.insert(0, str(APP))
+import platform_compat  # noqa: E402
 SPEC_REPO = "https://github.com/cgarst/MusicPackSpec.git"
 SPEC = Path(tempfile.gettempdir()) / "MusicPackSpec-reference"
 
@@ -292,12 +294,13 @@ class GpsyncRunner(Base):
         released = False
         for _ in range(200):
             if log.exists() and "[3/4]" in log.read_text():
-                with open(data / "sync.lock", "w") as f:
-                    try:
-                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        released = True
-                    except BlockingIOError:
-                        pass
+                with open(data / "sync.lock", "a+") as f:
+                    for _ in range(40):   # the runner looks for the request twice a second
+                        if platform_compat.try_lock(f):
+                            platform_compat.unlock(f)
+                            released = proc.poll() is None
+                            break
+                        time.sleep(0.05)
                 break
             time.sleep(0.05)
         proc.wait(timeout=60)

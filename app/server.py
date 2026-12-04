@@ -5,6 +5,9 @@ It maps a method and path to a command of gpsync.py (ROUTES), reads the query st
 parameters, and sends back what the handler stored with `emit`. Every request is logged as `METHOD /path STATUS`, without
 the query string, because the access token travels there.
 
+HOST (default 0.0.0.0) is the address to listen on. With GPSYNC_EXIT_ON_STDIN_EOF=1 the server ends its jobs and exits when
+its standard input closes: the desktop app holds the other end, so this also happens if the app dies.
+
 At start it fails the jobs a previous container left half-done and sweeps expired files; a thread then sweeps every
 10 minutes (a container can stay up for months).
 """
@@ -27,6 +30,7 @@ ROUTES = [  # (method, path, command)
     ("POST", "/delete", "delete"),
     ("POST", "/retry-stems", "retry-stems"),
     ("POST", "/delete-all", "delete-all"),
+    ("POST", "/stemdeck", "stemdeck"),
     ("POST", "/api/jobs", "api-create"),
     ("GET", "/api/get", "api-create"),
     ("GET", "/api/jobs", "api-list"),
@@ -53,6 +57,11 @@ def parse_params(query, body="", content_type=""):
     for k, v in pairs + parse_qsl(query, keep_blank_values=True):
         params.setdefault(k, v)
     return params
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = os.name != "nt"   # on Windows this would let two servers share a port
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -125,9 +134,7 @@ def sweep_forever():
 
 
 def make_server(port, host="0.0.0.0"):
-    server = ThreadingHTTPServer((host, port), Handler)
-    server.daemon_threads = True
-    return server
+    return Server((host, port), Handler)
 
 
 def main():
@@ -137,8 +144,22 @@ def main():
     threading.Thread(target=sweep_forever, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     port = int(os.environ.get("PORT", "8080"))
-    print(f"listening on :{port}", file=sys.stderr, flush=True)
-    make_server(port).serve_forever()
+    host = os.environ.get("HOST", "0.0.0.0")
+    server = make_server(port, host)
+    if os.environ.get("GPSYNC_EXIT_ON_STDIN_EOF") == "1":
+        threading.Thread(target=exit_on_eof, args=(server,), daemon=True).start()
+    print(f"listening on {host}:{port}", file=sys.stderr, flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        if os.environ.get("GPSYNC_EXIT_ON_STDIN_EOF") == "1":
+            gpsync.stop_runners()
+
+
+def exit_on_eof(server):
+    while sys.stdin.buffer.read(4096):
+        pass
+    server.shutdown()
 
 
 if __name__ == "__main__":

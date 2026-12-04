@@ -8,6 +8,41 @@ This Docker Compose service turns a tab into the following outputs:
 
 It runs [teaqu/guitar-pro-youtube-sync](https://github.com/teaqu/guitar-pro-youtube-sync) and offers it as a small REST API and web UI.
 
+## Desktop app (Windows and macOS)
+
+The same service runs as an app, without Docker. Download the alpha from this repository's
+[releases](https://github.com/cgarst/guitar-tab-sync-service/releases/tag/alpha). There is no automatic update yet.
+
+- Downloads from a finished job go to `Downloads/Tab Sync`.
+- **Stems** need [StemDeck](https://github.com/stemdeckapp/stemdeck), a separate AGPL-3.0 app. The front page offers what
+  fits: **Open StemDeck** if you already have it, or else **Install StemDeck**, then run, quit and uninstall. The installed copy
+  is downloaded from StemDeck's releases (the NVIDIA version on a Windows PC with an NVIDIA GPU), checked against a pinned
+  SHA-256, and kept in the app's own folder, apart from any StemDeck of your own. Its port is found automatically.
+  Its window stays up while it installs and sets up, then moves out of view (hidden on macOS, minimized on Windows);
+  **Show StemDeck** brings it back.
+- The front page has the address to add to MajesticTab as a search provider. It works while the app is open.
+- Quitting the app stops running jobs. StemDeck stays open until you quit it.
+
+Settings are in `settings.json` (`~/Library/Application Support/net.zathu.tabsync/` on macOS,
+`%APPDATA%\net.zathu.tabsync\` on Windows); restart the app after editing it. `stemdeck_url` points at another StemDeck,
+`stemdeck_path` at your StemDeck when it is not found, `youtube_proxy_url` and `download_dir` do what they say. The server's
+log is `server.log` in `~/Library/Application Support/net.zathu.tabsync/` or `%LOCALAPPDATA%\net.zathu.tabsync\`.
+
+### Building it
+
+Needs Python 3.12 or newer, Node 22 and Rust.
+
+```sh
+cd desktop && npm ci
+python3 fetch_runtime.py   # downloads Python, Deno and the downloader; builds ffmpeg on macOS
+python3 smoke.py           # checks what was assembled
+python3 build.py           # .dmg or NSIS installer under src-tauri/target/release/bundle/
+```
+
+On macOS, `build.py` signs with a Developer ID and notarizes when `desktop/.env` (git-ignored) or the environment has the
+settings listed at the top of that file. `.github/workflows/alpha.yml` builds on every push to `main` that touches the app and
+replaces the single `alpha` release. For it to sign, run `desktop/set_github_secrets.sh` once.
+
 ## Configuration
 
 Create a `.env` file next to `docker-compose.yml` (it is git-ignored). Only the essentials are active:

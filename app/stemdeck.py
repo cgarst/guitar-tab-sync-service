@@ -34,10 +34,12 @@ class StemDeckError(Exception):
 
 
 def configured_url():
-    """The StemDeck address the app should use, or "" when stems are turned off (STEMDECK_ENABLED=0, or no address)."""
+    """The StemDeck address the app should use, or "" when stems are turned off (STEMDECK_ENABLED=0, or no address). The
+    desktop app's own StemDeck comes first while it runs, on whatever port it has; else STEMDECK_URL."""
     if os.environ.get("STEMDECK_ENABLED", "1").strip() == "0":
         return ""
-    return os.environ.get("STEMDECK_URL", "").strip()
+    import stemdeck_manager   # imported here: it uses this module
+    return stemdeck_manager.url() or os.environ.get("STEMDECK_URL", "").strip()
 
 
 def mix_format_for(filename):

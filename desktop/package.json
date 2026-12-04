@@ -1,0 +1,13 @@
+{
+  "name": "tab-sync-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "runtime": "python3 fetch_runtime.py",
+    "tauri": "tauri",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

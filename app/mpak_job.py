@@ -11,11 +11,10 @@ recordings, each with its own sync), and a pack with the six stems. A missing St
 With `--resume` (the "Retry stems" button) it runs steps 3 and 4 again from the files a failed separation left in work/.
 Steps (printed as [n/4]; parsed by gpsync.py):
     1 tab and audio (song metadata, video points, tab, audio)   2 backing audio   3 stems (StemDeck)   4 pack
-The shared sync lock (inherited as GPSYNC_LOCK_FD) is released after step 2: StemDeck queues its own work, and the
+The runner's shared sync lock is released after step 2 (this creates the file named by GPSYNC_LOCK_RELEASE): StemDeck queues its own work, and the
 minutes it takes must not block other jobs' downloads.
 """
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -44,9 +43,9 @@ def step(n, text):
 
 
 def release_lock():
-    fd = os.environ.get("GPSYNC_LOCK_FD")
-    if fd and fd.isdigit():
-        fcntl.flock(int(fd), fcntl.LOCK_UN)
+    marker = os.environ.get("GPSYNC_LOCK_RELEASE")
+    if marker:
+        Path(marker).touch()
 
 
 def score_origin():
