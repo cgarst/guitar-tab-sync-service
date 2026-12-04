@@ -31,6 +31,8 @@ pub struct Values {
     /// Empty (automatic) or "cpu".
     stems_device: String,
     port: u16,
+    /// Empty turns the token off.
+    token: String,
 }
 
 impl Values {
@@ -44,6 +46,7 @@ impl Values {
             open_link_label: s.open_link_label.clone(),
             stems_device: s.stems_device.clone(),
             port: s.port,
+            token: s.token().into(),
         }
     }
 
@@ -54,6 +57,7 @@ impl Values {
             &mut self.open_link_template,
             &mut self.open_link_label,
             &mut self.stems_device,
+            &mut self.token,
         ];
         for text in texts {
             *text = text.trim().to_string();
@@ -94,6 +98,10 @@ impl Values {
             if TcpListener::bind(("127.0.0.1", new.port)).is_err() {
                 return Err(format!("Port {} is in use. Choose another.", new.port));
             }
+        }
+        // It goes into addresses as it is.
+        if new.token != self.token && !new.token.chars().all(|c| c.is_ascii_alphanumeric() || "-._~".contains(c)) {
+            return Err("Use only letters, digits and - . _ ~ in the access token.".into());
         }
         Ok(())
     }
@@ -150,13 +158,13 @@ pub fn prefs_get(app: AppHandle) -> Result<Shown, String> {
     Ok(Shown { values: Values::of(&read(&app)?), default_download_dir: download_dir(&app, "")? })
 }
 
-/// `new_token` replaces the access token. Unless `force`, a save that needs a restart is held back while jobs are running.
+/// Unless `force`, a save that needs a restart is held back while jobs are running.
 #[tauri::command]
-pub fn prefs_save(app: AppHandle, values: Values, new_token: bool, force: bool) -> Result<Saved, String> {
+pub fn prefs_save(app: AppHandle, values: Values, force: bool) -> Result<Saved, String> {
     let old = Values::of(&read(&app)?);
     let new = values.trimmed();
     old.check(&new)?;
-    let restart = new_token || old.needs_restart(&new);
+    let restart = old.needs_restart(&new);
     if restart {
         if updates::busy(&app) {
             return Err("An update check or install is under way. Try again when it is done.".into());
@@ -170,10 +178,7 @@ pub fn prefs_save(app: AppHandle, values: Values, new_token: bool, force: bool) 
     if new.download_dir != old.download_dir {
         fs::create_dir_all(&folder).map_err(|e| format!("cannot use {}: {e}", folder.display()))?;
     }
-    let mut changes = serde_json::to_value(&new).map_err(|e| e.to_string())?;
-    if new_token {
-        changes["token"] = crate::new_token()?.into();
-    }
+    let changes = serde_json::to_value(&new).map_err(|e| e.to_string())?;
     let path = settings_path(&app)?;
     let serde_json::Value::Object(changes) = changes else { return Err("the settings are not a map".into()) };
     crate::change_settings(&path, changes)?;
@@ -218,6 +223,7 @@ mod tests {
             Values { open_link_template: "file:///{url_raw}".into(), ..old.clone() },
             Values { port: 80, ..old.clone() },
             Values { stems_device: "gpu".into(), ..old.clone() },
+            Values { token: "a b&c".into(), ..old.clone() },
         ] {
             assert!(old.check(&bad).is_err());
         }
@@ -227,6 +233,9 @@ mod tests {
             ..old.clone()
         };
         assert!(old.check(&good).is_ok());
+        let set = Values { token: "abc".into(), ..old.clone() };
+        assert!(set.check(&Values { token: String::new(), ..set.clone() }).is_ok());
+        assert!(set.needs_restart(&old));
     }
 
     #[test]

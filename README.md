@@ -36,7 +36,7 @@ The desktop app runs on Windows (x64) and macOS (Apple Silicon, 13.4 or newer), 
    **Run anyway**.
 
 Files you download from a job go to `Downloads/Tab Sync`. To change that folder, set a YouTube proxy, delete old jobs
-automatically, change the **Open in** button, or change the port or access token, select **Settings**. Quitting the app
+automatically, change the **Open in** button, or change the port or access token, select **Settings**. Saving with the token cleared turns it off. Quitting the app
 stops running jobs. To check for updates or change the release channel (stable, beta, or alpha), select **Updates**.
 
 ## Install the Android app

@@ -36,7 +36,8 @@ const DEFAULT_PORT: u16 = 47810;
 #[serde(default)]
 pub struct Settings {
     port: u16,
-    token: String,
+    /// None until the first start makes one. Empty turns the token off.
+    token: Option<String>,
     /// What separates the stems: empty uses the GPU where there is one, "cpu" does not.
     stems_device: String,
     youtube_proxy_url: String,
@@ -55,11 +56,18 @@ pub struct Settings {
     check_updates: bool,
 }
 
+impl Settings {
+    /// Empty when the server asks for none.
+    fn token(&self) -> &str {
+        self.token.as_deref().unwrap_or_default()
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             port: DEFAULT_PORT,
-            token: String::new(),
+            token: None,
             stems_device: String::new(),
             youtube_proxy_url: String::new(),
             download_dir: String::new(),
@@ -89,8 +97,8 @@ fn load_settings(dir: &Path) -> Result<Settings, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    if settings.token.is_empty() {
-        settings.token = new_token()?;
+    if settings.token.is_none() {
+        settings.token = Some(new_token()?);
     }
     if TcpListener::bind(("127.0.0.1", settings.port)).is_err() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("no free port: {e}"))?;
@@ -190,7 +198,7 @@ fn start_server(app: &AppHandle, settings: &Settings) -> Result<(Child, PathBuf)
         .env("HOST", "127.0.0.1")
         .env("PORT", settings.port.to_string())
         .env("PUBLIC_BASE_URL", &base)
-        .env("AUTH_TOKEN", &settings.token)
+        .env("AUTH_TOKEN", settings.token())
         .env("STEMS_ENABLED", "1")
         .env("STEMS_DEVICE", &settings.stems_device)
         .env("STEMS_BIN", runtime.join(if cfg!(windows) { "bin/stems.exe" } else { "bin/stems" }))
@@ -283,7 +291,7 @@ fn restart_server_if_stopped(app: &AppHandle) {
     match load_settings(&config).and_then(|s| start_server(app, &s).map(|started| (s, started))) {
         Ok((settings, (child, log))) => {
             *app.state::<Server>().0.lock().unwrap() = Some(child);
-            open_when_ready(app.clone(), window, settings.port, settings.token, log);
+            open_when_ready(app.clone(), window, settings.port, settings.token().into(), log);
         }
         Err(message) => show_error(&window, &message),
     }
@@ -409,7 +417,7 @@ fn setup(app: &AppHandle) -> Result<(), String> {
     app.manage(prefs::DownloadDir(Mutex::new(prefs::download_dir(app, chosen)?)));
     let port = settings.as_ref().map(|s| s.port).unwrap_or(DEFAULT_PORT);
     if let Ok(s) = &settings {
-        app.manage(Address { port, token: s.token.clone() });
+        app.manage(Address { port, token: s.token().into() });
         if let Some(scheme) = prefs::scheme(&s.open_link_template) {
             app.manage(prefs::LinkScheme(scheme));
         }
@@ -420,7 +428,7 @@ fn setup(app: &AppHandle) -> Result<(), String> {
     match settings.and_then(|s| start_server(app, &s).map(|started| (s, started))) {
         Ok((settings, (child, log))) => {
             *app.state::<Server>().0.lock().unwrap() = Some(child);
-            open_when_ready(app.clone(), window, settings.port, settings.token, log);
+            open_when_ready(app.clone(), window, settings.port, settings.token().into(), log);
         }
         Err(message) => {
             show_error(&window, &message);
@@ -501,11 +509,13 @@ mod tests {
     fn settings_keep_their_token_and_move_off_a_taken_port() {
         let dir = std::env::temp_dir().join(format!("tabsync-settings-{}", std::process::id()));
         let first = load_settings(&dir).unwrap();
-        assert_eq!(first.token.len(), 48);
+        assert_eq!(first.token().len(), 48);
         let _taken = TcpListener::bind(("127.0.0.1", first.port)).unwrap();
         let second = load_settings(&dir).unwrap();
         assert_eq!(second.token, first.token);
         assert_ne!(second.port, first.port);
+        change_settings(&dir.join("settings.json"), [("token".into(), "".into())]).unwrap();
+        assert_eq!(load_settings(&dir).unwrap().token(), "", "a cleared token stays cleared");
         fs::remove_dir_all(dir).unwrap();
     }
 }

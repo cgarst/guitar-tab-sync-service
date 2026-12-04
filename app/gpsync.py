@@ -1699,9 +1699,12 @@ def settings_dialog():
     advanced = (
         row("set-port", "Port", "Changing it breaks addresses you copied into other apps.",
             f'<div class="url">{text("set-port", "type=number min=1024 max=65535 required")}</div>')
-        + '<div class="file"><div class="info"><h3>Access token</h3><p class="meta" id="set-token-note" role="status">'
-          'A new token breaks addresses you copied into other apps.</p></div>'
-          '<button type="button" class="btn alt small" id="set-token" aria-pressed="false">Generate new token</button></div>')
+        + row("set-token", "Access token", "Changing it breaks addresses you copied into other apps. Without one, anything "
+              "that can reach the port can use the service.",
+              f'<div class="url">{text("set-token", "readonly placeholder=None")}'
+              '<button type="button" class="btn alt" id="set-copy" data-copy-from="set-token">Copy</button>'
+              '<button type="button" class="btn alt" id="set-generate">Generate new token</button>'
+              '<button type="button" class="btn alt" id="set-clear">Clear</button></div>'))
     groups = "".join(f'<h2>{title}</h2><div class="files">{rows}</div>' for title, rows in (
         ("Downloads", downloads), ("Stems", separating), ("Storage", storage), ("Open in", opening), ("Advanced", advanced)))
     return ('<dialog id="settings" aria-labelledby="settings-title"><h2 id="settings-title">Settings</h2>'
@@ -1717,35 +1720,36 @@ def settings_dialog():
 SETTINGS_JS = r"""<script>(function(){var t=window.__TAURI__;if(!t)return;
 function el(i){return document.getElementById('set-'+i)}
 var link=document.querySelector('[data-dialog=settings]'),box=document.getElementById('settings'),save=el('save'),
-majestic={template:'majestictab://open?url={url}',label:'MajesticTab'},token=false,busy=false;
+majestic={template:'majestictab://open?url={url}',label:'MajesticTab'},busy=false;
 function fail(e){el('error').textContent=String(e);el('save').disabled=false}
 function disarm(){busy=false;save.textContent='Save'}
 function keep(s,v){if(![].some.call(s.options,function(o){return o.value===String(v)}))s.add(new Option('After '+v+' minutes',v));s.value=v}
 function custom(){el('custom').hidden=el('open').value!=='custom'}
-function newToken(on){token=on;el('token').setAttribute('aria-pressed',on);el('token').textContent=on?'Keep current token':'Generate new token';
-el('token-note').textContent=on?'Saving makes a new token. Copy the addresses from Integrations again afterward.':'A new token breaks addresses you copied into other apps.'}
+function token(v){el('token').value=v;el('copy').disabled=!v;disarm()}
 function fill(s){var v=s.values;el('folder').value=v.download_dir;el('folder').placeholder=s.default_download_dir;
 el('proxy').value=v.youtube_proxy_url;el('proxy').type='password';el('reveal').textContent='Show';
 keep(el('files'),v.file_ttl_minutes);keep(el('jobs'),v.job_ttl_minutes);
 el('open').value=!v.open_link_template?'off':v.open_link_template===majestic.template&&v.open_link_label===majestic.label?'majestictab':'custom';
 el('template').value=v.open_link_template;el('label').value=v.open_link_label;custom();
-el('stems').value=v.stems_device;el('port').value=v.port;newToken(false);disarm();el('error').textContent='';save.disabled=false}
+el('stems').value=v.stems_device;el('port').value=v.port;token(v.token);el('error').textContent='';save.disabled=false}
 function load(){save.disabled=true;return t.core.invoke('prefs_get').then(function(s){link.hidden=false;fill(s)},fail)}
 function values(){var open=el('open').value,link=open==='majestictab'?majestic:open==='off'?{template:'',label:''}:
 {template:el('template').value,label:el('label').value};
 return{download_dir:el('folder').value,youtube_proxy_url:el('proxy').value,file_ttl_minutes:Number(el('files').value),
-job_ttl_minutes:Number(el('jobs').value),open_link_template:link.template,open_link_label:link.label,stems_device:el('stems').value,port:Number(el('port').value)}}
+job_ttl_minutes:Number(el('jobs').value),open_link_template:link.template,open_link_label:link.label,stems_device:el('stems').value,port:Number(el('port').value),
+token:el('token').value}}
 link.addEventListener('click',load);
 el('open').onchange=custom;
 el('close').onclick=function(){box.close()};
-el('token').onclick=function(){newToken(!token);disarm()};
+el('generate').onclick=function(){token([].map.call(crypto.getRandomValues(new Uint8Array(24)),function(b){return(b+256).toString(16).slice(1)}).join(''))};
+el('clear').onclick=function(){token('')};
 el('reveal').onclick=function(){var p=el('proxy'),hide=p.type==='text';p.type=hide?'password':'text';this.textContent=hide?'Show':'Hide'};
 el('choose').onclick=function(){t.core.invoke('prefs_pick_folder').then(function(f){if(f){el('folder').value=f;disarm()}},fail)};
 el('form').addEventListener('input',disarm);
 el('form').addEventListener('submit',function(e){e.preventDefault();var v=values();el('error').textContent='';
 if(!(v.port>=1&&v.port<=65535&&v.port%1===0))return fail('Enter a port from 1024 to 65535.');
 if(el('open').value==='custom'&&!v.open_link_template.trim())return fail('Enter the link, or set the button to Off.');
-save.disabled=true;t.core.invoke('prefs_save',{values:v,newToken:token,force:busy}).then(function(r){
+save.disabled=true;t.core.invoke('prefs_save',{values:v,force:busy}).then(function(r){
 if(r.busy){busy=true;save.disabled=false;save.textContent='Save and restart anyway';
 el('error').textContent='Restarting now stops what is still running.'}
 else if(r.restarting)save.textContent='Restarting…';else box.close()},fail)});
