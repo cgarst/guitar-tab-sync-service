@@ -28,6 +28,8 @@ pub struct Values {
     job_ttl_minutes: u64,
     open_link_template: String,
     open_link_label: String,
+    /// Empty (automatic) or "cpu".
+    stems_device: String,
     port: u16,
 }
 
@@ -40,12 +42,20 @@ impl Values {
             job_ttl_minutes: s.job_ttl_minutes,
             open_link_template: s.open_link_template.clone(),
             open_link_label: s.open_link_label.clone(),
+            stems_device: s.stems_device.clone(),
             port: s.port,
         }
     }
 
     fn trimmed(mut self) -> Self {
-        for text in [&mut self.download_dir, &mut self.youtube_proxy_url, &mut self.open_link_template, &mut self.open_link_label] {
+        let texts = [
+            &mut self.download_dir,
+            &mut self.youtube_proxy_url,
+            &mut self.open_link_template,
+            &mut self.open_link_label,
+            &mut self.stems_device,
+        ];
+        for text in texts {
             *text = text.trim().to_string();
         }
         self
@@ -73,6 +83,9 @@ impl Values {
             if !placeholder || scheme(template).is_none() {
                 return Err("Enter the link as an address that contains {url}, such as myapp://open?url={url}.".into());
             }
+        }
+        if new.stems_device != self.stems_device && !["", "cpu"].contains(&new.stems_device.as_str()) {
+            return Err("Choose Automatic or CPU for separating stems.".into());
         }
         if new.port != self.port {
             if new.port < 1024 {
@@ -204,6 +217,7 @@ mod tests {
             Values { open_link_template: "myapp://open".into(), ..old.clone() },
             Values { open_link_template: "file:///{url_raw}".into(), ..old.clone() },
             Values { port: 80, ..old.clone() },
+            Values { stems_device: "gpu".into(), ..old.clone() },
         ] {
             assert!(old.check(&bad).is_err());
         }

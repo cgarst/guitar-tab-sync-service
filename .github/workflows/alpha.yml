@@ -11,7 +11,7 @@ name: Desktop release
 on:
   push:
     branches: [main]
-    paths: ["app/**", "desktop/**", "tests/**", ".github/workflows/alpha.yml", "!**/*.md"]
+    paths: ["app/**", "desktop/**", "separator/**", "tests/**", ".github/workflows/alpha.yml", "!**/*.md"]
   workflow_dispatch:
     inputs:
       channel:
@@ -37,7 +37,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       PYTHONUTF8: "1"
     steps:
@@ -48,6 +48,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Test the stem separator
+        run: cargo test --release --locked
+        working-directory: separator
       - name: Run the tests
         shell: bash
         run: |
@@ -82,8 +85,6 @@ jobs:
         include:
           - os: macos-latest
             name: macos-arm64
-          - os: macos-15-intel
-            name: macos-x64
           - os: windows-latest
             name: windows-x64
     runs-on: ${{ matrix.os }}
@@ -105,9 +106,6 @@ jobs:
         with:
           path: desktop/.cache/ffmpeg-macos-*
           key: ffmpeg-${{ matrix.name }}-${{ hashFiles('desktop/build_ffmpeg_macos.sh') }}
-      - name: Install nasm (Intel ffmpeg)
-        if: matrix.name == 'macos-x64'
-        run: command -v nasm || brew install nasm
       - run: npm ci
         working-directory: desktop
       - name: Assemble the bundled runtime
@@ -199,9 +197,9 @@ jobs:
             echo
             echo "- Windows: run the \`.exe\`. It is not signed, so SmartScreen warns: choose More info, then Run anyway."
             if [ "$MAC_SIGNED" = true ]; then
-              echo "- macOS: open the \`.dmg\` (\`aarch64\` for Apple Silicon, \`x64\` for Intel). Signed and notarized."
+              echo "- macOS (Apple Silicon, 13.4 or newer): open the \`.dmg\`. Signed and notarized."
             else
-              echo "- macOS: open the \`.dmg\`, drag the app to Applications, then run \`xattr -dr com.apple.quarantine \"/Applications/Tab Sync.app\"\` (this build is not notarized)."
+              echo "- macOS (Apple Silicon, 13.4 or newer): open the \`.dmg\`, drag the app to Applications, then run \`xattr -dr com.apple.quarantine \"/Applications/Tab Sync.app\"\` (this build is not notarized)."
             fi
             echo "- An installed app updates itself from the Updates link at the foot of its pages."
           } > notes.md

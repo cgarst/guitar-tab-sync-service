@@ -30,8 +30,7 @@ class Versions(unittest.TestCase):
 class Manifest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        for name in ("macos/Tab Sync_0.1.0_aarch64.app.tar.gz", "macos/Tab Sync_0.1.0_x64.app.tar.gz",
-                     "nsis/Tab Sync_0.1.0_x64-setup.exe"):
+        for name in ("macos/Tab Sync_0.1.0_aarch64.app.tar.gz", "nsis/Tab Sync_0.1.0_x64-setup.exe"):
             for suffix in ("", ".sig"):
                 path = self.tmp / "files" / (name + suffix)
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,10 +42,10 @@ class Manifest(unittest.TestCase):
     def test_every_platform_points_at_its_package(self):
         data = json.loads(self.write().read_text())
         self.assertEqual((data["version"], data["retired"]), ("0.1.0", False))
-        self.assertEqual(data["platforms"]["darwin-x86_64"], {
-            "url": "https://github.com/o/r/releases/download/v0.1.0/Tab.Sync_0.1.0_x64.app.tar.gz",
-            "signature": "macos/Tab Sync_0.1.0_x64.app.tar.gz.sig"})
-        self.assertEqual(sorted(data["platforms"]), ["darwin-aarch64", "darwin-x86_64", "windows-x86_64"])
+        self.assertEqual(data["platforms"]["darwin-aarch64"], {
+            "url": "https://github.com/o/r/releases/download/v0.1.0/Tab.Sync_0.1.0_aarch64.app.tar.gz",
+            "signature": "macos/Tab Sync_0.1.0_aarch64.app.tar.gz.sig"})
+        self.assertEqual(sorted(data["platforms"]), ["darwin-aarch64", "windows-x86_64"])
         self.assertTrue((self.tmp / "out" / "Tab.Sync_0.1.0_x64-setup.exe").is_file())
 
     def test_a_missing_signature_stops_the_release(self):

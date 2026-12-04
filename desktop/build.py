@@ -112,10 +112,9 @@ def main():
         subprocess.run(["xcrun", "notarytool", "submit", str(installer), "--wait", *notarize], check=True)
         subprocess.run(["xcrun", "stapler", "staple", str(installer)], check=True)
         subprocess.run(["spctl", "-a", "-vv", "-t", "open", "--context", "context:primary-signature", str(installer)], check=True)
-    if mac and updatable:   # both Macs' packages would otherwise have the same name
-        arch = "aarch64" if platform.machine() == "arm64" else "x64"
+    if mac and updatable:   # the package's own name says neither the version nor the processor
         (package,) = BUNDLE.glob("macos/*.app.tar.gz")
-        named = package.with_name(f"{package.name.removesuffix('.app.tar.gz')}_{version}_{arch}.app.tar.gz")
+        named = package.with_name(f"{package.name.removesuffix('.app.tar.gz')}_{version}_aarch64.app.tar.gz")
         Path(f"{package}.sig").rename(f"{named}.sig")
         package.rename(named)
     print(f"built {installer}")

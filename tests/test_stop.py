@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Stopping a job ends its processes, cancels its StemDeck separation and removes the files it made: python3 tests/test_stop.py"""
-import json, os, shutil, subprocess, sys, tempfile, threading, unittest, urllib.error, urllib.request
-from http.server import BaseHTTPRequestHandler
+"""Stopping a job ends its processes, its separation included, and removes the files it made: python3 tests/test_stop.py"""
+import json, os, shutil, subprocess, sys, tempfile, unittest, urllib.error, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 sys.path.insert(0, str(APP))
 sys.path.insert(0, str(ROOT / "tests"))
-from server import Server  # noqa: E402
 import test_desktop  # noqa: E402  (its helpers; importing the class by name would run its tests here too)
 from test_desktop import wait_for  # noqa: E402
 
@@ -68,32 +66,19 @@ class Stop(unittest.TestCase):
         self.assertTrue(wait_for(self.beat.exists), "the lock was not released")
         self.stop(third)
 
-    def test_the_separation_is_cancelled_in_stemdeck(self):
-        calls = []
-
-        class StemDeck(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def answer(self):
-                calls.append((self.command, self.path))
-                self.send_response(200)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
-            do_POST = do_DELETE = answer
-
-        fake = Server(("127.0.0.1", 0), StemDeck)
-        threading.Thread(target=fake.serve_forever, daemon=True).start()
-        self.addCleanup(fake.shutdown)
-        self.start(STEMDECK_URL=f"http://127.0.0.1:{fake.server_port}", STEMDECK_ENABLED="1")
-        job_id = self.start_job()
-        self.assertTrue(wait_for(self.beat.exists))
-        (self.out(job_id) / "work").mkdir(exist_ok=True)
-        (self.out(job_id) / "work" / "stemdeck-job").write_text("abc123")
-        self.stop(job_id)
-        self.assertTrue(wait_for(lambda: ("DELETE", "/api/jobs/abc123") in calls))
-        self.assertIn(("POST", "/api/jobs/abc123/cancel"), calls)
+    def test_a_separation_is_ended_and_the_next_one_gets_its_turn(self):
+        events = self.tmp / "events"
+        self.start(UPSTREAM_DIR=str(ROOT / "tests" / "fake_upstream_raw"), STEMS_BIN=str(ROOT / "tests" / "fake_stems.py"),
+                   STEMS_ENABLED="1", FAKE_STEMS_SECONDS="600", FAKE_STEMS_EVENTS=str(events))
+        first = self.start_job()
+        self.assertTrue(wait_for(events.exists), "the separation did not start")
+        second = json.loads(self.request("/api/get?q=23063&force=1")[1])["id"]
+        self.assertTrue(wait_for(lambda: "Waiting for another separation" in self.request(f"/api/job?id={second}&log=1")[1]))
+        self.stop(first)
+        self.assertEqual(list(self.out(first).iterdir()), [])
+        self.assertTrue(wait_for(lambda: len(events.read_text().splitlines()) == 2), "the lock was not released")
+        self.stop(second)
+        self.assertEqual(list(self.out(second).iterdir()), [])
 
     def test_stopping_a_stems_retry_keeps_the_earlier_files(self):
         self.start()
@@ -101,7 +86,9 @@ class Stop(unittest.TestCase):
         d = self.tmp / "data" / "jobs" / job_id
         work = d / "out" / "work"
         work.mkdir(parents=True)
-        for f in (d / "out" / "a_synced.gp", work / "a.gp", work / "a.mp3", work / "vocals.mp3", d / "out" / "a (stems).mpak"):
+        (work / ".stems-tmp").mkdir()
+        for f in (d / "out" / "a_synced.gp", work / "a.gp", work / "a.mp3", work / "vocals.mp3", work / ".stems-tmp" / "mix.f32",
+                  d / "out" / "a (stems).mpak"):
             f.write_bytes(b"x")
         (work / "resume.json").write_text(json.dumps({"gp": "a.gp", "mix": "a.mp3"}))
         (d / "job.json").write_text(json.dumps({"id": job_id, "song": "7", "status": "running", "created": "2026-01-01T00:00:00Z",

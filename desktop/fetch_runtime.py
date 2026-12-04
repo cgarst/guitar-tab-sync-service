@@ -4,13 +4,16 @@
     python/    a standalone CPython with the downloader's requirements
     upstream/  the pinned tab and audio downloader release
     app/       this repository's app/
-    bin/       ffmpeg, ffprobe, deno
+    bin/       ffmpeg, ffprobe, deno, and the stem separator (built from separator/ with cargo)
     licenses/  their notices
 
 Every download is pinned. Archives are checked against a SHA-256; the downloader is pinned to a commit. On macOS ffmpeg is
-built from source first (build_ffmpeg_macos.sh); on Windows an LGPL build is downloaded.
+built from source first (build_ffmpeg_macos.sh); on Windows an LGPL build is downloaded. The Mac app is for Apple Silicon
+only: there is no prebuilt ONNX Runtime for Intel Macs. The separation model is not bundled; the app downloads it.
 """
 import hashlib
+import json
+import os
 import platform
 import shutil
 import subprocess
@@ -26,6 +29,8 @@ ROOT = HERE.parent
 RUNTIME = HERE / "src-tauri" / "runtime"
 CACHE = HERE / ".cache"
 
+# What stems.exe and the libraries beside it import from the Visual C++ runtime.
+VC_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 UPSTREAM_REPO = "teaqu/guitar-pro-youtube-sync"
 UPSTREAM_TAG = "v1.2.2"
 UPSTREAM_COMMIT = "7fadb6854e55f1531da090790f683b5f4ddece30"
@@ -36,8 +41,6 @@ DENO_VERSION = "v2.9.8"
 TARGETS = {  # (system, machine) -> (target triple, Python SHA-256, Deno SHA-256)
     ("Darwin", "arm64"): ("aarch64-apple-darwin", "36a3944fac60849b70a557f7b3ae6bbe71ffd8776a903b836e9517067de83f65",
                           "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e"),
-    ("Darwin", "x86_64"): ("x86_64-apple-darwin", "67787e702e1deee0e5b718668371b122ae3df669298890c47a5a1b03874b1607",
-                           "4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c"),
     ("Windows", "AMD64"): ("x86_64-pc-windows-msvc", "952f83b16f7e8023bac5e1c48dba9e4c1b9a14d63341eb5433c05869093acb97",
                            "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"),
 }
@@ -47,8 +50,13 @@ WINDOWS_FFMPEG = ("https://github.com/BtbN/FFmpeg-Builds/releases/download/autob
 
 
 def fetch(url, sha256=None):
+    return fetch_as(url, url.rsplit("/", 1)[-1], sha256)
+
+
+def fetch_as(url, name, sha256=None):
+    """Download `url` into the cache as `name`, unless it is there."""
     CACHE.mkdir(exist_ok=True)
-    dest = CACHE / url.rsplit("/", 1)[-1]
+    dest = CACHE / name
     if not dest.is_file():
         print(f"downloading {url}", flush=True)
         part = dest.with_name(dest.name + ".part")
@@ -71,6 +79,77 @@ def unpack(archive, into):
     else:
         with tarfile.open(archive) as t:
             t.extractall(into, filter="data")
+
+
+# ONNX Runtime's license files, from its Python package of the version the separator's ort crate links
+# (separator/Cargo.toml).
+ONNXRUNTIME_WHEEL = ("https://files.pythonhosted.org/packages/37/de/6cab7e39917cc87728d2f00abe97c81fe86b29f9e1f758627864c28f0c21/"
+                     "onnxruntime-1.31.0-cp311-cp311-win_amd64.whl")
+ONNXRUNTIME_WHEEL_SHA256 = "317608967b03807ed4661113b08293fac02a1db6496a6863a07d9f19232936ad"
+DEMUCS_LICENSE = "https://raw.githubusercontent.com/facebookresearch/demucs/v4.0.1/LICENSE"   # the model's (tools/export_model.py)
+
+
+def separator_notices(licenses):
+    with zipfile.ZipFile(fetch(ONNXRUNTIME_WHEEL, ONNXRUNTIME_WHEEL_SHA256)) as wheel:
+        for member, name in (("onnxruntime/LICENSE", "onnxruntime.txt"),
+                             ("onnxruntime/ThirdPartyNotices.txt", "onnxruntime-third-party.txt")):
+            (licenses / name).write_bytes(wheel.read(member))
+    shutil.copy(fetch_as(DEMUCS_LICENSE, "demucs-LICENSE.txt"), licenses / "demucs.txt")
+
+
+def crate_licenses(triple, dest):
+    """The license of every crate in the separator, in one file."""
+    meta = json.loads(subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", triple],
+        cwd=ROOT / "separator", check=True, capture_output=True, encoding="utf-8").stdout)
+    used = {node["id"] for node in meta["resolve"]["nodes"]}
+    text = ["The Rust crates in the stem separator, and their licenses.\n"]
+    for package in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
+        if package["id"] not in used or package["name"] == "separator":
+            continue
+        folder = Path(package["manifest_path"]).parent
+        text.append(f"\n{'=' * 100}\n{package['name']} {package['version']}: {package['license'] or 'see below'}\n"
+                    f"{package['repository'] or ''}\n")
+        for f in sorted(folder.iterdir()):
+            if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
+                text.append(f"\n--- {f.name} ---\n{f.read_text(encoding='utf-8', errors='replace')}")
+    dest.write_text("".join(text), encoding="utf-8")
+
+
+def vc_runtime(bin_dir, licenses):
+    """Put the Visual C++ runtime beside the separator. Windows does not come with it, and an installed one may be older
+    than the compiler that built ONNX Runtime."""
+    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    found = subprocess.run([str(vswhere), "-latest", "-products", "*", "-version", "[18.0,)", "-requires",
+                            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+                           check=True, capture_output=True, text=True).stdout.strip()
+    if not found:
+        sys.exit("the Visual Studio 2026 C++ build tools are needed")
+    folders = (Path(found) / "VC" / "Redist" / "MSVC").glob("*/x64/Microsoft.VC*.CRT")
+    numbered = [(tuple(map(int, f.parts[-3].split("."))), f) for f in folders if f.parts[-3].replace(".", "").isdigit()]
+    if not numbered:
+        sys.exit(f"no Visual C++ runtime under {found}")
+    newest = max(numbered)[1]
+    for name in VC_RUNTIME:
+        shutil.copy(newest / name, bin_dir / name)
+    (licenses / "visual-c++-runtime.txt").write_text(
+        f"{', '.join(VC_RUNTIME)}\nare the Microsoft Visual C++ Redistributable, copyright Microsoft Corporation, distributed under\n"
+        "the Visual Studio license terms: https://visualstudio.microsoft.com/license-terms/\n")
+
+
+def build_separator(triple, bin_dir, licenses, exe):
+    """Build separator/ and put the program, with any libraries it needs beside it, in the runtime."""
+    crate = ROOT / "separator"   # cargo reads the crate's .cargo/config.toml from the folder it runs in
+    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=crate, check=True)
+    built = crate / "target" / "release"
+    shutil.copy(built / f"stems{exe}", bin_dir / f"stems{exe}")
+    for library in built.glob("*.dll"):
+        shutil.copy(library, bin_dir / library.name)   # follows the links ort makes into its download cache
+    if exe:
+        vc_runtime(bin_dir, licenses)
+    shutil.copy(ROOT / "LICENSE", licenses / "tab-sync.txt")
+    separator_notices(licenses)
+    crate_licenses(triple, licenses / "stems-crates.txt")
 
 
 def main():
@@ -123,6 +202,7 @@ def main():
             for f in built.glob("*.txt"):
                 shutil.copy(f, licenses / f.name)
 
+    build_separator(triple, bin_dir, licenses, exe)
     for f in bin_dir.iterdir():
         f.chmod(0o755)
     python = RUNTIME / "python" / ("python.exe" if windows else "bin/python3.12")

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Build the macOS desktop app (.dmg) for this Mac's architecture, install it and start it:
+# Build the macOS desktop app (.dmg) on an Apple Silicon Mac, install it and start it:
 # scripts/build-macos.sh [--version X.Y.Z] [--no-run] [--no-install]
-# Installs what is missing with Homebrew: Python 3.12 or newer, Node 22, Rust, and nasm on Intel. Without the Xcode command
+# Installs what is missing with Homebrew: Python 3.12 or newer, Node 22 and Rust. Without the Xcode command
 # line tools, it opens their installer and stops. For signing and notarization, see desktop/build.py.
 # Installing closes a running Tab Sync, which stops its jobs. --no-run does not start it; --no-install only builds.
 set -eu
@@ -16,7 +16,7 @@ while [ "$n" -gt 0 ]; do   # take out our options; the rest go to desktop/build.
     *) set -- "$@" "$arg" ;;
   esac
 done
-[ "$(uname -s)" = Darwin ] || { echo "build-macos.sh runs on macOS only" >&2; exit 1; }
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo "build-macos.sh runs on Apple Silicon Macs only" >&2; exit 1; }
 cd "$(dirname "$0")/../desktop"
 
 brew_install() {
@@ -47,8 +47,6 @@ if ! command -v cargo >/dev/null; then
   brew_install rust
   command -v cargo >/dev/null || { echo "cargo is still not usable" >&2; exit 1; }
 fi
-# ffmpeg builds without nasm on Intel, but without its x86 assembly.
-if [ "$(uname -m)" = x86_64 ] && ! command -v nasm >/dev/null; then brew_install nasm; fi
 
 npm ci
 python3 fetch_runtime.py

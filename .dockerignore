@@ -2,4 +2,5 @@
 tests
 .env
 desktop
+separator/target
 **/__pycache__

@@ -2,7 +2,7 @@
 """Request handlers and job runner for the Guitar Pro sync service.
 
 server.py serves HTTP and calls `dispatch(command, params, headers)` for each request. The commands (COMMANDS):
-    index | start | job | stop | delete | make | delete-all | stemdeck | api-delete | api-stop | api-retry-stems | api-make | api-create
+    index | start | job | stop | delete | make | delete-all | api-delete | api-stop | api-retry-stems | api-make | api-create
     | api-list | api-job | api-file | api-search | health | openapi | opensearch
 From a shell this file also runs the housekeeping and background commands:
     recover          fail jobs left unfinished by a previous container
@@ -34,8 +34,7 @@ from urllib.parse import quote, unquote, urlparse
 
 import platform_compat
 import sources
-import stemdeck as stemdeck_module
-import stemdeck_manager
+import stems
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 JOBS = DATA / "jobs"
@@ -48,9 +47,8 @@ OPEN_TEMPLATE = os.environ.get("OPEN_LINK_TEMPLATE", "")
 # The name of the app the link opens; the button reads "Open in <name>" ("Open" when there is no name).
 OPEN_APP_NAME = os.environ.get("OPEN_LINK_LABEL", "").strip()
 OPEN_LABEL = f"Open in {OPEN_APP_NAME}" if OPEN_APP_NAME else "Open"
-# MPAK jobs wait for StemDeck to separate the song (minutes on a CPU), so they get their own limit.
+# Separating a song takes minutes on a CPU, so MPAK jobs get their own limit.
 MPAK_TIMEOUT = int(os.environ.get("MPAK_JOB_TIMEOUT", "3600"))
-STEMS_OFF = os.environ.get("STEMDECK_ENABLED", "1").strip() == "0"
 # Optional access token. Empty = open, as before. When set, every request must present it (see authorized()).
 AUTH_TOKEN = os.environ.get("AUTH_TOKEN", "").strip()
 COOKIE = "gpsync_token"
@@ -403,13 +401,19 @@ def stop_runners():
             platform_compat.kill_tree(proc)
 
 
+def child_deadline():
+    """When a job's process should give up on a separation: a little before the job itself is killed."""
+    return time.time() + MPAK_TIMEOUT - min(30, MPAK_TIMEOUT / 4)
+
+
 class Stopped(Exception):
     """Someone pressed Stop."""
 
 
-def run_child(cmd, cwd, log, env, timeout, on_tick=None, should_stop=None):
+def run_child(cmd, cwd, log, env, timeout, on_tick=None, should_stop=None, waiting=None):
     """Run a job's process and wait for it. At the timeout, or once `should_stop` answers true, it and everything it started are
-    killed and TimeoutExpired or Stopped is raised. `on_tick` is called about twice a second while it runs."""
+    killed and TimeoutExpired or Stopped is raised. `on_tick` is called about twice a second while it runs. Time during which
+    the file `waiting` exists (the job is waiting its turn to separate) does not count toward the timeout."""
     child = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
                              start_new_session=True)
 
@@ -420,6 +424,7 @@ def run_child(cmd, cwd, log, env, timeout, on_tick=None, should_stop=None):
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, stop)
     deadline = time.monotonic() + timeout
+    seen = time.monotonic()
     try:
         while True:
             try:
@@ -427,6 +432,10 @@ def run_child(cmd, cwd, log, env, timeout, on_tick=None, should_stop=None):
             except subprocess.TimeoutExpired:
                 if on_tick:
                     on_tick()
+                current = time.monotonic()
+                if waiting and waiting.exists():
+                    deadline += current - seen
+                seen = current
                 if should_stop and should_stop():
                     raise Stopped()
                 if time.monotonic() > deadline:
@@ -462,7 +471,7 @@ def _plain(s):
 
 def progress_of(text):
     """What a running job is doing now: {step, steps, name, stage, percent}, read from the end of its log. `name` is the step's
-    title; `stage` is the latest thing it printed (StemDeck's "Separating 56%", a download's "[download] 61.6% ..."), with its
+    title; `stage` is the latest thing it printed (the separator's "Separating 56%", a download's "[download] 61.6% ..."), with its
     percentage taken out into `percent` (null when the line has none)."""
     heads = list(re.finditer(r"\[(\d)/(\d)\] ([^\n]*)", text))
     if not heads:
@@ -485,7 +494,7 @@ LEVELS = (  # an `all` job's outputs, worst to best: (level, what it is, kind, f
     (2, "Guitar Pro file with the full band audio embedded", "GP", "_synced.gp"),
     (3, "Music Pack with the full band audio embedded", "MPAK with Full Band", "(full band).mpak"),
     (4, "Music Pack with the full band and backing as two recordings", "MPAK with Full Band + Backing", "(full band + backing).mpak"),
-    (5, "Music Pack with the stems separated by StemDeck", "MPAK with Stems", "(stems).mpak"),
+    (5, "Music Pack with the six separated stems", "MPAK with Stems", "(stems).mpak"),
 )
 KINDS = {level: kind for level, _, kind, _ in LEVELS}
 
@@ -603,8 +612,8 @@ def view(job, output=DEFAULT_OUTPUT):
 # --------------------------------------------------------------------------- #
 def proxy_env(environ=None):
     """Environment variables that send a job's YouTube traffic through YOUTUBE_PROXY_URL (a residential proxy, since YouTube
-    blocks datacenter addresses). yt-dlp and requests read HTTP(S)_PROXY. The tab source and StemDeck are listed in NO_PROXY so
-    they are reached directly. Empty when no proxy is set."""
+    blocks datacenter addresses). yt-dlp and requests read HTTP(S)_PROXY. The tab source is listed in NO_PROXY so it is
+    reached directly, and stems.py takes the proxy away again for the model download. Empty when no proxy is set."""
     environ = os.environ if environ is None else environ
     proxy = environ.get("YOUTUBE_PROXY_URL", "").strip()
     if not proxy:
@@ -614,15 +623,24 @@ def proxy_env(environ=None):
         direct.append(urlparse(sources.SOURCES["default"].base_url).hostname or "")
     except sources.SourceError:
         pass
-    direct.append(urlparse(environ.get("STEMDECK_URL", "") or "http://stemdeck:8000").hostname or "")
     no_proxy = ",".join(dict.fromkeys(h for h in direct if h))
     return {"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "http_proxy": proxy, "https_proxy": proxy,
             "NO_PROXY": no_proxy, "no_proxy": no_proxy}
 
 
-def child_env():
+WAITING = "waiting"   # a file in a job's folder while it waits its turn to separate
+
+
+def job_env():
     """The environment of a job's process. It (yt-dlp, ffmpeg, upstream code) has no use for the access token."""
-    return {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1", **proxy_env()}
+    # DATA_DIR in full: the process runs in the job's folder, and the separation lock and model are found through it.
+    return {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1",
+            "DATA_DIR": str(DATA.resolve())}
+
+
+def child_env():
+    """job_env for a process that downloads from YouTube."""
+    return {**job_env(), **proxy_env()}
 
 
 def run_download(job, args, cwd, header=None):
@@ -644,10 +662,11 @@ def run_download(job, args, cwd, header=None):
         write_job(job)
         rc, error, stopped = None, None, False
         # The child asks for the lock to be let go, by creating this file, once the downloads are done, so the minutes
-        # spent in StemDeck do not hold up other jobs. It stops itself a little before the timeout so it can cancel its
-        # StemDeck job.
-        release = d / "release-lock"
+        # spent separating do not hold up other jobs. It gives up on a separation a little before the timeout, so that
+        # the other outputs are still packed.
+        release, waiting = d / "release-lock", (d / WAITING).resolve()
         release.unlink(missing_ok=True)
+        waiting.unlink(missing_ok=True)
         held = [not lite]
 
         def let_go():
@@ -656,18 +675,21 @@ def run_download(job, args, cwd, header=None):
                 held[0] = False
 
         cmd = [PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"], *args]
-        env.update(GPSYNC_LOCK_RELEASE=str(release.resolve()), GPSYNC_DEADLINE=str(time.time() + MPAK_TIMEOUT - 30))
+        env.update(GPSYNC_LOCK_RELEASE=str(release.resolve()), GPSYNC_WAITING=str(waiting),
+                   GPSYNC_DEADLINE=str(child_deadline()))
         with open(d / "log.txt", "ab", buffering=0) as log:
             if header:
                 log.write(f"\n--- {header} ---\n".encode())
             try:
                 rc = run_child(cmd, cwd, log, env, MPAK_TIMEOUT, on_tick=let_go,
-                               should_stop=lambda: stop_requested(job["id"]))
+                               should_stop=lambda: stop_requested(job["id"]), waiting=waiting)
             except Stopped:
                 stopped = True
             except subprocess.TimeoutExpired:
                 error = f"Timed out after {MPAK_TIMEOUT}s"
         release.unlink(missing_ok=True)
+        waiting.unlink(missing_ok=True)
+        stems.remove_temporary(Path(cwd) / "work")
         if held[0]:
             platform_compat.unlock(lock)
     return rc, error, stopped
@@ -701,7 +723,6 @@ def finish_stopped(job):
     """A stopped job: failed (so Retry and Delete apply, and API clients see an end), with every file it made removed. The record
     and the log stay."""
     d = JOBS / job["id"]
-    stemdeck_job = take_stemdeck_job(d / "out")
     name = parse_log(read_log(job["id"]))["name"] or job.get("name")
     remove_all_but(d / "out", set())
     (d / "release-lock").unlink(missing_ok=True)
@@ -710,7 +731,6 @@ def finish_stopped(job):
     job.update(status="failed", error="Stopped", stopped=True, finished=now(), name=name)
     write_job(job)
     (d / STOP).unlink(missing_ok=True)
-    cancel_stemdeck_job(stemdeck_job)   # last: a StemDeck that does not answer must not hold up the stop
 
 
 def remove_all_but(folder, keep):
@@ -730,26 +750,6 @@ def remove_all_but(folder, keep):
                 pass
 
 
-def take_stemdeck_job(out):
-    """The ID of the separation a killed job left going in StemDeck, or None. mpak_job.py keeps it in work/ while it runs."""
-    try:
-        return (out / "work" / stemdeck_module.JOB_FILE).read_text().strip() or None
-    except OSError:
-        return None
-
-
-def cancel_stemdeck_job(job_id):
-    url = stemdeck_module.configured_url()
-    if not (job_id and url):
-        return
-    try:
-        client = stemdeck_module.StemDeck(url)
-    except stemdeck_module.StemDeckError:
-        return
-    client.cancel(job_id)
-    client.delete(job_id)
-
-
 def output_files(out_dir):
     """Every output that applies, best first (the first is the main file)."""
     lite = sorted(p.name for p in out_dir.glob("*(lite).mpak"))   # last: it is never the main file of a full job
@@ -767,28 +767,28 @@ def run_stems(job_id):
     if not job:
         return
     d = JOBS / job_id
-    env = {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1",
-           "GPSYNC_DEADLINE": str(time.time() + MPAK_TIMEOUT - 30)}
+    waiting = (d / WAITING).resolve()
+    waiting.unlink(missing_ok=True)
+    env = {**job_env(), "GPSYNC_WAITING": str(waiting), "GPSYNC_DEADLINE": str(child_deadline())}
     stopped = False
     with open(d / "log.txt", "ab", buffering=0) as log:
         log.write(b"\n--- Making the stems ---\n")
         try:
             run_child([PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--resume"], d / "out", log, env,
-                      MPAK_TIMEOUT, should_stop=lambda: stop_requested(job_id))
+                      MPAK_TIMEOUT, should_stop=lambda: stop_requested(job_id), waiting=waiting)
         except Stopped:
             stopped = True
             log.write(b"WARNING: stems skipped: Stopped\n")
         except subprocess.TimeoutExpired:
             log.write(f"WARNING: stems skipped: Timed out after {MPAK_TIMEOUT}s\n".encode())
-    stemdeck_job = None
+    waiting.unlink(missing_ok=True)
+    stems.remove_temporary(d / "out" / "work")
     if stopped:   # keep the earlier outputs and what another retry needs; remove what this one made
-        stemdeck_job = take_stemdeck_job(d / "out")
         remove_all_but(d / "out", kept_for_retry(d / "out", job))
     files = output_files(d / "out")
     job.update(status="done", finished=now(), files=files, file=files[0] if files else job.get("file"), error=None)
     write_job(job)
     (d / STOP).unlink(missing_ok=True)
-    cancel_stemdeck_job(stemdeck_job)
 
 
 def adding_level(job):
@@ -862,7 +862,6 @@ def run_add(job_id):
     temp.mkdir(parents=True)
     start = len(read_log(job_id))
     rc, error, stopped = run_download(job, [] if level == 5 else ["--no-stems"], temp, header=f"Making Level {level}")
-    stemdeck_job = take_stemdeck_job(temp) if stopped or rc != 0 else None
     made = set()
     if rc == 0 and not stopped:
         names = output_files(temp)
@@ -892,7 +891,6 @@ def run_add(job_id):
     shutil.rmtree(temp, ignore_errors=True)
     end_adding(job, 1 in made)
     (d / STOP).unlink(missing_ok=True)
-    cancel_stemdeck_job(stemdeck_job)
 
 
 def has_output(job, level):
@@ -905,7 +903,7 @@ def can_make(job, level):
     download instead."""
     if job["status"] != "done" or job.get("lite") or job.get("purged") or has_output(job, level):
         return False
-    return level != 5 or bool(stemdeck_module.configured_url())
+    return level != 5 or stems.available()
 
 
 def make_output(job_id, level):
@@ -937,7 +935,7 @@ def kept_for_retry(out, job):
 
 
 def can_retry_stems(job):
-    """A done job without stems whose audio is still kept, with StemDeck turned on."""
+    """A done job without stems whose audio is still kept, with stems turned on."""
     if not can_make(job, 5):
         return False
     return (JOBS / job["id"] / "out" / "work" / "resume.json").is_file()
@@ -961,6 +959,8 @@ def retry_stems(job_id):
 
 def recover():
     for j in all_jobs():
+        (JOBS / j["id"] / WAITING).unlink(missing_ok=True)
+        stems.remove_temporary(JOBS / j["id"] / "out" / "work")
         if j.get("adding"):
             shutil.rmtree(JOBS / j["id"] / "out" / ADD_DIR, ignore_errors=True)
             end_adding(j)
@@ -1139,16 +1139,15 @@ def opensearch():
 def health():
     if not authorized("health"):  # liveness stays open for the container healthcheck, but says nothing else
         return emit({"ok": True}, headers=api_headers())
-    info = {"ok": True, "release": upstream_release(), "stems": bool(stemdeck_module.configured_url())}
+    info = {"ok": True, "release": upstream_release(), "stems": stems.available()}
     if DESKTOP:
         info["active"] = active_work()   # the app asks before it quits to install an update
     emit(info, headers=api_headers())
 
 
 def active_work():
-    """How much quitting now would stop: queued and running jobs, and a StemDeck install."""
-    jobs = sum(j["status"] in ("queued", "running") for j in all_jobs())
-    return jobs + (stemdeck_manager.enabled() and stemdeck_manager.status()["state"] == "installing")
+    """How much quitting now would stop: the queued and running jobs."""
+    return sum(j["status"] in ("queued", "running") for j in all_jobs())
 
 
 # --------------------------------------------------------------------------- #
@@ -1243,7 +1242,6 @@ li>span:first-child{min-width:0;overflow-wrap:anywhere}
 .file .na{color:var(--mute);font-size:.875rem}
 .pill{display:inline-flex;align-items:center;gap:6px;font-size:.875rem;font-weight:600;text-transform:capitalize;color:var(--fg)}
 .pill::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--dot)}
-#stemdeck .pill{text-transform:none}
 .s-done{--dot:var(--ok)}.s-failed{--dot:var(--err)}.s-running{--dot:var(--run)}.s-queued,.s-stopped{--dot:var(--wait)}
 .meta-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin:0;color:var(--mute);font-size:.875rem;font-variant-numeric:tabular-nums}
 progress{display:block;width:100%;height:6px;margin:16px 0;appearance:none;border:0;border-radius:3px;overflow:hidden;background:var(--line);color:var(--run)}
@@ -1288,120 +1286,6 @@ var b=f.querySelector('button'),t=b.textContent;f.dataset.armed='1';b.textConten
 setTimeout(function(){delete f.dataset.armed;b.textContent=t},4000)},true);})()</script>"""
 
 
-def _stemdeck_button(action, label, primary=False, confirm=""):
-    attr = f' onsubmit="return confirm(&quot;{esc(confirm)}&quot;)"' if confirm else ""
-    cls = "btn small" if primary else "btn alt small"
-    return (f'<form method="post" action="/stemdeck" style="margin:0"{attr}><input type="hidden" name="action" value="{action}">'
-            f'<button class="{cls}">{esc(label)}</button></form>')
-
-
-def stemdeck_section(answering):
-    """Desktop only: the "Stems" card, which installs, runs, quits and removes the app's own StemDeck. `answering` is the
-    version of whatever StemDeck currently answers (ours, or one the user runs), or None."""
-    s = stemdeck_manager.status()
-    state, bar, buttons = s["state"], "", []
-    remove = _stemdeck_button("uninstall", "Uninstall",
-                              confirm="Remove the StemDeck that Tab Sync installed, with its models and songs?")
-    if state == "external":
-        if s["url"]:
-            title, text = "Ready", f"Your StemDeck {s['version']} is running."
-        else:
-            title = "Ready" if answering else "Not running"
-            text = (f"Using another StemDeck ({answering})." if answering else
-                    "StemDeck is installed on this computer. Open it to make stems.")
-        if s["url"]:   # opening it again would start a second one on Windows
-            buttons = [_stemdeck_button("show", "Show StemDeck")]
-        else:
-            text += " It moves out of view once it is ready." if not answering else ""
-            buttons = [_stemdeck_button("open", "Open StemDeck", primary=not answering)]
-    elif state == "absent" and answering:
-        title, text = "Ready", f"Using the StemDeck {answering} already running on this computer."
-    elif state == "absent":
-        title = "Not installed"
-        text = ("Separating vocals, drums, bass, guitar, keys and other needs StemDeck, a separate open-source app (AGPL-3.0). "
-                "Installing downloads it from its own releases, then it finishes setting up in its own window. Expect a large "
-                "download and several GB of disk space.")
-        if stemdeck_manager.variant() == "nvidia":
-            text += " An NVIDIA GPU was found, so you get the NVIDIA version; its first setup also downloads GPU support."
-        buttons = [_stemdeck_button("install", "Install StemDeck", primary=True)]
-    elif state == "installing":
-        title, text = "Installing", s["message"] + (f", {s['percent']}%" if s["percent"] is not None else "") + "."
-        value = f' value="{s["percent"]}"' if s["percent"] is not None else ""
-        bar = f'<progress max="100"{value}></progress>'
-        buttons = [_stemdeck_button("uninstall", "Cancel")]
-    elif state == "stopped":
-        title, text = "Not running", f"StemDeck {s['installed']} is installed. Run it to make stems."
-        if answering:
-            title, text = "Ready", f"Using another StemDeck ({answering}) running on this computer."
-        buttons = [_stemdeck_button("start", "Run StemDeck", primary=not answering), remove]
-    elif state == "starting":
-        title, text = "Starting", "StemDeck is starting. On its first run, wait for the setup in its window to finish."
-        bar = '<progress></progress>'
-        buttons = [_stemdeck_button("show", "Show StemDeck"), _stemdeck_button("stop", "Quit StemDeck"), remove]
-    else:
-        title, text = "Ready", f"StemDeck {s['version']} is running in the background."
-        buttons = [_stemdeck_button("show", "Show StemDeck"), _stemdeck_button("stop", "Quit StemDeck"), remove]
-    if s["outdated"] and state != "installing":
-        buttons.insert(0, _stemdeck_button("install", f"Update to {stemdeck_manager.VERSION}"))
-    elif s["add_gpu"] and state != "installing":
-        text += " An NVIDIA GPU was found, but the installed version uses only the processor."
-        buttons.insert(0, _stemdeck_button("install", "Switch to the NVIDIA version"))
-    # What a search has to offer before it can make stems, for STEMDECK_REMIND_JS. "none": nothing to start (not installed).
-    if answering:
-        need = "ready"
-    elif state == "external":
-        need = "open"
-    else:
-        need = {"stopped": "start", "starting": "wait"}.get(state, "none")
-    error = f'<p class="meta err">{esc(s["error"])}</p>' if s["error"] else ""
-    dot = {"Ready": "done", "Starting": "running", "Installing": "running"}.get(title, "queued")
-    return (f'<div id="stemdeck" data-need="{need}"><h2>Stems</h2><div class="files"><div class="file"><div class="info">'
-            f'<span class="pill s-{dot}">{title}</span><p class="meta">{esc(text)}</p>{error}{bar}</div>'
-            f'<div class="actions" style="margin:0">{"".join(buttons)}</div></div></div></div>')
-
-
-# Keeps the Stems card current without reloading the page (an install or a first setup takes minutes).
-STEMDECK_POLL_JS = """<script>(function(){function poll(){fetch(location.pathname,{credentials:'same-origin',cache:'no-store'})
-.then(function(r){return r.ok?r.text():null}).then(function(t){var n=t&&new DOMParser().parseFromString(t,'text/html').getElementById('stemdeck'),
-c=document.getElementById('stemdeck');if(n&&c&&n.outerHTML!==c.outerHTML&&!c.querySelector('[data-armed]'))c.replaceWith(n)})
-.catch(function(){}).then(function(){setTimeout(poll,2000)})}setTimeout(poll,2000)})()</script>"""
-
-
-# Shown when a search is sent while the desktop app's StemDeck is not running.
-STEMDECK_REMIND_DIALOG = (
-    '<dialog id="remind" aria-labelledby="remind-title"><h2 id="remind-title"></h2><p class="meta" id="remind-text" role="status"></p>'
-    '<p class="meta err" id="remind-error" role="alert"></p><progress id="remind-bar" hidden></progress>'
-    '<div class="actions"><button type="button" class="btn small" id="remind-start"></button>'
-    '<button type="button" class="btn alt small" id="remind-skip">Skip stems</button>'
-    '<button type="button" class="btn alt small" id="remind-cancel">Cancel</button></div></dialog>')
-
-# Holds the search while StemDeck is not running: start it and search once it answers, or search without it. The Stems card
-# says which applies (data-need). Closing the dialog drops the search; a StemDeck already starting carries on.
-STEMDECK_REMIND_JS = """<script>(function(){var f=document.getElementById('search'),d=document.getElementById('remind');if(!f||!d)return;
-function el(n){return document.getElementById('remind-'+n)}var go=el('start'),run=0,need;
-function card(t){return new DOMParser().parseFromString(t,'text/html').getElementById('stemdeck')}
-function load(url,o){return fetch(url,Object.assign({credentials:'same-origin',cache:'no-store'},o)).then(function(r){
-if(!r.ok)throw 0;return r.text()}).then(card)}
-function send(){run++;d.close();f.submit()}
-function ask(n,error){run++;need=n;var open=n==='open';el('title').textContent="StemDeck isn't running";
-el('text').textContent=(open?'Open':'Start')+' it to get stems with this song, or skip them.';el('error').textContent=error||'';
-el('bar').hidden=true;go.hidden=false;go.textContent=(open?'Open':'Start')+' StemDeck';el('skip').textContent='Skip stems'}
-function wait(){el('title').textContent='Waiting for StemDeck';
-el('text').textContent='Your search continues when StemDeck is ready. On its first run, finish the setup in its window.';
-el('error').textContent='';el('bar').hidden=false;go.hidden=true}
-function watch(mine){load('/').catch(function(){}).then(function(c){if(mine!==run)return;var n=c&&c.dataset.need,e=c&&c.querySelector('.err');
-if(n==='ready')return send();if(n==='none'||n==='start')return ask('start',e?e.textContent:'StemDeck quit before it was ready.');
-setTimeout(function(){if(mine===run)watch(mine)},1000)})}
-go.onclick=function(){var mine=++run;wait();
-load('/stemdeck',{method:'POST',body:new URLSearchParams({action:need})}).then(function(c){if(mine!==run)return;
-var e=c&&c.querySelector('.err');if(e)return ask(need,e.textContent);watch(mine)})
-.catch(function(){if(mine===run)ask(need,'StemDeck could not be started.')})};
-el('skip').onclick=send;el('cancel').onclick=function(){d.close()};d.addEventListener('close',function(){run++});
-f.addEventListener('submit',function(e){if(e.submitter&&e.submitter.name==='lite')return;var c=document.getElementById('stemdeck'),n=c&&c.dataset.need;
-if(n!=='start'&&n!=='open'&&n!=='wait')return;e.preventDefault();
-if(n==='wait'){var mine=++run;need='start';wait();watch(mine)}else ask(n);d.showModal()})})()</script>"""
-
-
 def download_button(lite=False, alt=False):
     """A search result's submit button with an arrow that offers to skip parts of the download. `lite` makes the main button a
     lite download. The main button comes first, so Enter in the form presses it."""
@@ -1418,13 +1302,6 @@ MENU_JS = """<script>(function(){function close(keep){[].forEach.call(document.q
 document.addEventListener('click',function(e){close(e.target.closest('details.more'))});
 document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;var d=document.querySelector('details.more[open]');
 if(d){close();d.querySelector('summary').focus()}})})()</script>"""
-
-
-def stemdeck_page():
-    """The Stems card's buttons (desktop only)."""
-    if not (DESKTOP and stemdeck_manager.enabled() and stemdeck_manager.act(param("action"))):
-        return emit("Not found.", 404, "text/plain; charset=utf-8")
-    emit("", 303, "text/plain", ["Location: /"])
 
 
 def upstream_release():
@@ -1464,13 +1341,14 @@ def integration_dialog():
             f'<div class="files">{rows}</div><form method="dialog"><button class="btn alt small">Close</button></form></dialog>')
 
 
-def open_source_dialog(stemdeck=None):
-    """The footer's "Open source" modal: what this service is built on. `stemdeck` is its version, when the page asked for it."""
+def open_source_dialog():
+    """The footer's "Open source" modal: what this service is built on."""
     components = [  # (name, version, address, license and role)
         ("Tab Sync Service", None, "https://github.com/cgarst/guitar-tab-sync-service", "This web UI and REST API."),
         ("guitar-pro-youtube-sync", upstream_release() or "unknown", "https://github.com/teaqu/guitar-pro-youtube-sync",
          "MIT. Syncs the tab with YouTube audio."),
-        ("StemDeck", stemdeck, "https://github.com/stemdeckapp/stemdeck", "AGPL-3.0. A separate app that splits the stems."),
+        ("Demucs", "htdemucs_6s", "https://github.com/facebookresearch/demucs", "MIT. The model that splits the stems."),
+        ("ONNX Runtime", None, "https://github.com/microsoft/onnxruntime", "MIT. Runs the model."),
         ("yt-dlp", None, "https://github.com/yt-dlp/yt-dlp", "Unlicense. Downloads the audio."),
         ("FFmpeg", None, "https://ffmpeg.org", ("LGPL" if DESKTOP else "GPL") + ". Converts the audio."),
         ("Deno", None, "https://github.com/denoland/deno", "MIT. Runs JavaScript for the downloader."),
@@ -1589,6 +1467,9 @@ def settings_dialog():
         + row("set-template", "Link", "<code>{url}</code> is the encoded file address, <code>{url_raw}</code> is not.",
               f'<div class="url">{text("set-template", "placeholder=myapp://open?url={url}")}</div>')
         + "</div>")
+    separating = row("set-stems", "Separate stems on", "Automatic uses the graphics processor where it can. Choose CPU if that "
+                     "fails or is slower on this computer.",
+                     '<select id="set-stems"><option value="">Automatic</option><option value="cpu">CPU</option></select>')
     advanced = (
         row("set-port", "Port", "Changing it breaks addresses you copied into other apps.",
             f'<div class="url">{text("set-port", "type=number min=1024 max=65535 required")}</div>')
@@ -1596,7 +1477,7 @@ def settings_dialog():
           'A new token breaks addresses you copied into other apps.</p></div>'
           '<button type="button" class="btn alt small" id="set-token" aria-pressed="false">Generate new token</button></div>')
     groups = "".join(f'<h2>{title}</h2><div class="files">{rows}</div>' for title, rows in (
-        ("Downloads", downloads), ("Storage", storage), ("Open in", opening), ("Advanced", advanced)))
+        ("Downloads", downloads), ("Stems", separating), ("Storage", storage), ("Open in", opening), ("Advanced", advanced)))
     return ('<dialog id="settings" aria-labelledby="settings-title"><h2 id="settings-title">Settings</h2>'
             f'<form id="set-form" novalidate style="display:block;margin:0">{groups}'
             '<p class="meta">Saving a change other than the download folder restarts the app.</p>'
@@ -1622,12 +1503,12 @@ el('proxy').value=v.youtube_proxy_url;el('proxy').type='password';el('reveal').t
 keep(el('files'),v.file_ttl_minutes);keep(el('jobs'),v.job_ttl_minutes);
 el('open').value=!v.open_link_template?'off':v.open_link_template===majestic.template&&v.open_link_label===majestic.label?'majestictab':'custom';
 el('template').value=v.open_link_template;el('label').value=v.open_link_label;custom();
-el('port').value=v.port;newToken(false);disarm();el('error').textContent='';save.disabled=false}
+el('stems').value=v.stems_device;el('port').value=v.port;newToken(false);disarm();el('error').textContent='';save.disabled=false}
 function load(){save.disabled=true;return t.core.invoke('prefs_get').then(function(s){link.hidden=false;fill(s)},fail)}
 function values(){var open=el('open').value,link=open==='majestictab'?majestic:open==='off'?{template:'',label:''}:
 {template:el('template').value,label:el('label').value};
 return{download_dir:el('folder').value,youtube_proxy_url:el('proxy').value,file_ttl_minutes:Number(el('files').value),
-job_ttl_minutes:Number(el('jobs').value),open_link_template:link.template,open_link_label:link.label,port:Number(el('port').value)}}
+job_ttl_minutes:Number(el('jobs').value),open_link_template:link.template,open_link_label:link.label,stems_device:el('stems').value,port:Number(el('port').value)}}
 link.addEventListener('click',load);
 el('open').onchange=custom;
 el('close').onclick=function(){box.close()};
@@ -1649,13 +1530,13 @@ def footer_link(dialog, label):
     return f'<button type="button" class="linkish" data-dialog="{dialog}" aria-haspopup="dialog">{label}</button>'
 
 
-def page(title, body, refresh=0, status=200, stemdeck=None):
+def page(title, body, refresh=0, status=200):
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     def app_link(dialog, label):   # shown by its script, which only runs inside the app
         return footer_link(dialog, label).replace("<button", "<button hidden", 1) if DESKTOP else ""
     emit(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>{meta}
-{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{app_link("settings", "Settings")}{footer_link("urls", "Integrations")}{app_link("updates", "Updates")}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{settings_dialog() + updates_dialog() if DESKTOP else ""}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{MENU_JS}{DESKTOP_JS + SETTINGS_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
+{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{app_link("settings", "Settings")}{footer_link("urls", "Integrations")}{app_link("updates", "Updates")}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{settings_dialog() + updates_dialog() if DESKTOP else ""}{open_source_dialog()}</main>{THEME_JS}{DIALOG_JS}{MENU_JS}{DESKTOP_JS + SETTINGS_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
          status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
 
 
@@ -1665,17 +1546,6 @@ def shown_status(job):
 
 def pill(status):
     return f'<span class="pill s-{esc(status)}">{esc(status)}</span>'
-
-
-def stemdeck_version():
-    """StemDeck's version for the main page, or None when it is not configured or does not answer."""
-    url = stemdeck_module.configured_url()
-    if not url:
-        return None
-    try:
-        return stemdeck_module.StemDeck(url).health(timeout=2)["version"] or None
-    except Exception:
-        return None
 
 
 def index():
@@ -1695,20 +1565,15 @@ def index():
               + ('<label for="edit" class="btn alt small edit"><span class="on">Edit</span><span class="off">Done</span></label>'
                  if can_edit else "")
               + "</div>" + delete_all + ('<ul class="group">' + rows + "</ul>" if rows else '<p class="sub">Nothing yet.</p>'))
-    sd = stemdeck_version()
     # The form makes everything that applies. Say so when stems are not possible, rather than hiding it.
-    stems_note = ("" if sd else '<p class="warn">Stems are unavailable: StemDeck is '
-                  + ("not answering" if stemdeck_module.configured_url() else "turned off" if STEMS_OFF else "not configured") + ".</p>")
-    card = ""
-    if DESKTOP and stemdeck_manager.enabled() and not STEMS_OFF:
-        stems_note, card = "", stemdeck_section(sd)   # the desktop app manages StemDeck: a card under the box, not a warning
+    stems_note = ("" if stems.available() else '<p class="warn">Stems are unavailable: '
+                  + ("the stem separator is not installed" if stems.enabled() else "they are turned off") + ".</p>")
     page("Tab Sync Service", f"""
 <h1>Tab Sync Service</h1><p class="sub">Tab, full band and backing audio, and stems.</p>
 {stems_note}<form method="post" action="/get" id="search">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
 <button>Download</button></form>
-{card}{recent}""" + (STEMDECK_REMIND_DIALOG + STEMDECK_REMIND_JS if card else "")
-         + (STEMDECK_POLL_JS if DESKTOP and stemdeck_manager.enabled() else ""), stemdeck=sd)
+{recent}""")
 
 
 def results_page(query, lite=False):
@@ -1869,8 +1734,6 @@ def job_page():
                     action = make_button(job, o["level"])
                 else:
                     action = '<button type="button" class="btn alt" disabled>Not made</button>'
-            if o["level"] == 5 and not o["available"] and DESKTOP and stemdeck_manager.enabled() and not stemdeck_version():
-                info += '<p class="meta"><a href="/">Set up or open StemDeck</a>, then press Make here.</p>'
             rows.append(f'<div class="file level-{o["level"]}">{info}</div>{action}</div>')
         parts.append('<h2>Files</h2><div class="files">' + "".join(rows) + "</div>")
     if v.get("stopped"):
@@ -1917,7 +1780,7 @@ setTimeout(poll,3000)})();</script>"""
 
 
 COMMANDS = {
-    "index": index, "start": start, "job": job_page, "stop": stop_page, "delete": delete_page, "make": make_page, "delete-all": delete_all_page, "stemdeck": stemdeck_page, "api-delete": api_delete, "api-stop": api_stop, "api-retry-stems": api_retry_stems, "api-make": api_make,
+    "index": index, "start": start, "job": job_page, "stop": stop_page, "delete": delete_page, "make": make_page, "delete-all": delete_all_page, "api-delete": api_delete, "api-stop": api_stop, "api-retry-stems": api_retry_stems, "api-make": api_make,
     "api-create": api_create, "api-list": api_list, "api-job": api_job, "api-file": api_file, "api-search": api_search,
     "health": health, "openapi": openapi, "opensearch": opensearch,
 }

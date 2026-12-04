@@ -22,23 +22,11 @@ services:
       FILE_TTL_MINUTES: ${FILE_TTL_MINUTES:-0}
       JOB_TTL_MINUTES: ${JOB_TTL_MINUTES:-0}
 
-      STEMDECK_URL: ${STEMDECK_URL:-http://stemdeck:8000}
-      STEMDECK_ENABLED: ${STEMDECK_ENABLED:-1}
+      STEMS_ENABLED: ${STEMS_ENABLED:-1}
+      STEMS_THREADS: ${STEMS_THREADS:-}
       MPAK_JOB_TIMEOUT: "3600"
     volumes:
       - gpsync-data:/data
 
-  stemdeck:
-    scale: ${STEMDECK_ENABLED:-1}
-    image: ghcr.io/stemdeckapp/stemdeck:${STEMDECK_VERSION:-0.21.0}
-    restart: unless-stopped
-    environment:
-      STEMDECK_ALLOWED_HOSTS: stemdeck
-    volumes:
-      - stemdeck-jobs:/app/jobs
-      - stemdeck-cache:/cache
-
 volumes:
   gpsync-data:
-  stemdeck-jobs:
-  stemdeck-cache:

@@ -2,7 +2,7 @@
 rem Build the Windows desktop app (NSIS installer), install it and start it:
 rem scripts\build-windows.cmd [--version X.Y.Z] [--no-run] [--no-install]
 rem Run it on x64 Windows. Installs what is missing with winget: Python 3.12 or newer, Node 22, Rust (MSVC toolchain)
-rem and the Visual Studio C++ build tools. Windows may ask for permission.
+rem and the Visual Studio 2026 C++ build tools (the stem separator's ONNX Runtime needs them). Windows may ask for permission.
 rem Installing closes a running Tab Sync, which stops its jobs. --no-run does not start it; --no-install only builds.
 setlocal EnableExtensions DisableDelayedExpansion
 set "DESKTOP=%~dp0..\desktop"
@@ -39,9 +39,9 @@ exit /b 1
 :have_node
 
 call :msvc_ok && goto have_msvc
-call :winget_install Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended" || exit /b 1
+call :winget_install Microsoft.VisualStudio.BuildTools --override "--passive --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended" || exit /b 1
 call :msvc_ok && goto have_msvc
-echo The C++ build tools are still missing: add "Desktop development with C++" in the Visual Studio Installer >&2
+echo The C++ build tools are still missing: add "Desktop development with C++" to Visual Studio 2026 in the Visual Studio Installer >&2
 exit /b 1
 :have_msvc
 
@@ -112,7 +112,7 @@ exit /b
 :msvc_ok
 if not exist "%VSWHERE%" exit /b 1
 rem vswhere prints nothing when no installation has the tools.
-"%VSWHERE%" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | "%SystemRoot%\System32\findstr.exe" . >nul
+"%VSWHERE%" -products * -version [18.0,) -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | "%SystemRoot%\System32\findstr.exe" . >nul
 exit /b
 
 rem winget_install ID [more winget options]

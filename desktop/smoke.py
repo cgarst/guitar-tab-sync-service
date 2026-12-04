@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check an assembled runtime with nothing else on PATH: `python3 desktop/smoke.py [runtime-dir]`.
 
-The bundled ffmpeg, ffprobe and deno run; the bundled Python has the downloader's requirements and can verify HTTPS; and
-the bundled server makes a job end to end against the fake downloader in tests/ (no network needed for the job).
+The bundled ffmpeg, ffprobe and deno run; the bundled Python has the downloader's requirements and can verify HTTPS; the
+stem separator makes six stems with a tiny stand-in model (tests/tiny_core.onnx), on the GPU too on a Mac; and the
+bundled server makes a job end to end against the fake downloader in tests/ (no network needed for the job).
 """
 import json
 import os
@@ -44,11 +45,25 @@ assert "--raw" in run(PYTHON, RUNTIME / "upstream" / "sync.py", "--help")
 assert (RUNTIME / "upstream" / "assets" / "blank.gp").is_file(), "the downloader's blank tab template is missing"
 print("tools and Python are fine")
 
+# The real model is large; this one has its inputs and outputs, and makes six equal parts of the mix.
+env["STEMS_MODEL_FILE"] = str(ROOT / "tests" / "tiny_core.onnx")
+stems = BIN / f"stems{exe}"
+devices = json.loads(run(stems, "probe"))["devices"]
+assert devices[-1] == "cpu", devices
+# CI's Windows machines have no GPU, so WebGPU is only tried where someone runs this on a computer that has one.
+for device in ("cpu", "auto") if sys.platform == "darwin" else ("cpu",):
+    out = tmp / f"stems-{device}"
+    run(stems, "separate", "--input", mp3, "--out", out, "--format", "mp3", "--models", tmp / "models", "--device", device)
+    made = sorted(p.name for p in out.iterdir())
+    assert made == sorted(f"{n}.mp3" for n in ("vocals", "drums", "bass", "guitar", "piano", "other")), made
+del env["STEMS_MODEL_FILE"]
+print(f"the stem separator is fine ({', '.join(devices)})")
+
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]
 env.update(DATA_DIR=str(tmp / "data"), UPSTREAM_DIR=str(ROOT / "tests" / "fake_upstream_raw"), UPSTREAM_PYTHON=str(PYTHON),
-           HOST="127.0.0.1", PORT=str(port), STEMDECK_URL="", GPSYNC_EXIT_ON_STDIN_EOF="1", GPSYNC_DESKTOP="1")
+           HOST="127.0.0.1", PORT=str(port), STEMS_ENABLED="0", GPSYNC_EXIT_ON_STDIN_EOF="1", GPSYNC_DESKTOP="1")
 server = subprocess.Popen([str(PYTHON), str(RUNTIME / "app" / "server.py")], stdin=subprocess.PIPE, env=env)
 
 

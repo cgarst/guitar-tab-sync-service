@@ -16,7 +16,7 @@ from test_progress import HEAD, DOWNLOAD  # noqa: E402
 
 SPEC = json.loads((ROOT / "app" / "openapi.json").read_text())
 from server import ROUTES, Server  # noqa: E402
-PAGES = {("GET", "/"), ("POST", "/get"), ("GET", "/get"), ("GET", "/job"), ("POST", "/stop"), ("POST", "/delete"), ("POST", "/make"), ("POST", "/delete-all"), ("POST", "/stemdeck")}   # the HTML pages are not part of the API
+PAGES = {("GET", "/"), ("POST", "/get"), ("GET", "/get"), ("GET", "/job"), ("POST", "/stop"), ("POST", "/delete"), ("POST", "/make"), ("POST", "/delete-all")}   # the HTML pages are not part of the API
 LINK = '</openapi.json>; rel="service-desc"; type="application/json"'
 SEARCH_LINK = '</opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"'
 TOKEN = "s3cret-token"
@@ -293,7 +293,7 @@ class Output(Base):
         names = ["a (full band + backing).mpak", "a_synced.gp"]
         for name in names:
             (d / "out" / name).write_text(name)
-        (d / "log.txt").write_text("WARNING: stems skipped: no StemDeck\n")
+        (d / "log.txt").write_text("WARNING: stems skipped: no separator\n")
         (d / "job.json").write_text(json.dumps({"id": "5-abcdef", "song": "5", "status": "done", "created": "2026-01-01T00:00:00Z",
                                                 "file": names[0], "files": names}))
 
@@ -307,7 +307,7 @@ class Output(Base):
         self.assertTrue(v["status_url"].endswith("&output=gp"))
         self.assertEqual(self.cgi("api-file", data=data, id="5-abcdef", output="gp")[2], names[1].encode())
         v = job(output="stems")
-        self.assertEqual((v["status"], v["error"]), ("failed", "No Music Pack with stems: no StemDeck"))
+        self.assertEqual((v["status"], v["error"]), ("failed", "No Music Pack with stems: no separator"))
         self.assertNotIn("file_url", v)
         self.assertEqual(self.cgi("api-file", data=data, id="5-abcdef", output="stems")[0], 404)
         for command in ("api-job", "api-file", "api-create"):

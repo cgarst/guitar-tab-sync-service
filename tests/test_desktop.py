@@ -43,7 +43,7 @@ class Desktop(unittest.TestCase):
         self.port = free_port()
         self.env = {**os.environ, "DATA_DIR": str(self.tmp / "data"), "UPSTREAM_DIR": str(self.upstream),
                     "UPSTREAM_PYTHON": sys.executable, "HOST": "127.0.0.1", "PORT": str(self.port),
-                    "GPSYNC_EXIT_ON_STDIN_EOF": "1", "AUTH_TOKEN": "", "STEMDECK_URL": "", "YOUTUBE_PROXY_URL": ""}
+                    "GPSYNC_EXIT_ON_STDIN_EOF": "1", "AUTH_TOKEN": "", "STEMS_ENABLED": "0", "YOUTUBE_PROXY_URL": ""}
 
     def start(self, **extra):
         p = subprocess.Popen([sys.executable, str(APP / "server.py")], stdin=subprocess.PIPE, env={**self.env, **extra})

@@ -356,7 +356,7 @@
       "post": {
         "operationId": "stopJob",
         "summary": "Stop a queued or running job",
-        "description": "Ends the job's processes and its StemDeck separation, and deletes the files it made. A stopped job is `failed` with `stopped` set; its record and log stay until it is deleted. Stopping a retry of the stems keeps the earlier files, and the job is `done` again.",
+        "description": "Ends the job's processes, its separation included, and deletes the files it made. A stopped job is `failed` with `stopped` set; its record and log stay until it is deleted. Stopping a retry of the stems keeps the earlier files, and the job is `done` again.",
         "parameters": [
           {
             "$ref": "#/components/parameters/JobId"
@@ -546,7 +546,7 @@
       "get": {
         "operationId": "health",
         "summary": "Liveness",
-        "description": "Needs no token. `release` and `stems` are included only for an authorized request. `stems` reports whether StemDeck is configured and turned on.",
+        "description": "Needs no token. `release` and `stems` are included only for an authorized request. `stems` reports whether stems can be made.",
         "security": [],
         "responses": {
           "200": {
@@ -571,7 +571,7 @@
                     },
                     "stems": {
                       "type": "boolean",
-                      "description": "Whether stems are available: StemDeck is configured and turned on."
+                      "description": "Whether stems can be made: they are turned on and the stem separator is installed."
                     }
                   }
                 }
@@ -1176,7 +1176,7 @@
           },
           "can_retry_stems": {
             "type": "boolean",
-            "description": "true: the stems were not made, the audio is still kept and StemDeck is on, so `POST /api/job/stems` can make them."
+            "description": "true: the stems were not made, the audio is still kept and stems are available, so `POST /api/job/stems` can make them."
           },
           "output": {
             "type": "string",

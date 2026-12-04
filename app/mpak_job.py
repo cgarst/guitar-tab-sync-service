@@ -7,24 +7,28 @@ the plain tab, the untrimmed YouTube audio and the source's own bar times. It ru
 (needs a release that has the flag) and imports its other functions rather than re-implementing them.
 
 It makes every output that applies: the Guitar Pro file, a pack of the full band, a pack of the full band and the source's
-backing video (two recordings, each with its own sync), and a pack with the six stems. A missing StemDeck or backing video
-skips that pack.
+backing video (two recordings, each with its own sync), and a pack with the six stems. A missing stem separator or backing
+video skips that pack.
 Every job also makes a lite pack (Level 1 to people): the tab, and each of the source's videos as a YouTube recording with
 its own sync, with no audio files. With `--lite` that is all a job makes, in two steps (1 tab and sync points, 2 pack): nothing is downloaded from
-YouTube, and neither ffmpeg nor StemDeck is used.
+YouTube, and neither ffmpeg nor the stem separator is used.
 With `--resume` (the "Make" button for Level 5) it runs steps 3 and 4 from the files a job without stems left in work/.
 Steps (printed as [n/4]; parsed by gpsync.py):
-    1 tab and audio (song metadata, video points, tab, audio)   2 backing audio   3 stems (StemDeck)   4 pack
-The runner's shared sync lock is released after step 2 (this creates the file named by GPSYNC_LOCK_RELEASE): StemDeck queues its own work, and the
-minutes it takes must not block other jobs' downloads.
+    1 tab and audio (song metadata, video points, tab, audio)   2 backing audio   3 stems   4 pack
+The runner's shared sync lock is released after step 2 (this creates the file named by GPSYNC_LOCK_RELEASE): the minutes
+the separation takes must not block other jobs' downloads. Separations have a lock of their own (separate.lock in
+DATA_DIR), since each wants all the memory and processor it can get; while a job waits for it, the file named by
+GPSYNC_WAITING exists, and the wait does not count toward the job's time limit.
 """
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -36,8 +40,9 @@ sys.path.insert(0, str(APP))
 sys.path.append(str(UPSTREAM))
 
 import mpak  # noqa: E402
+import platform_compat  # noqa: E402
 import sources  # noqa: E402
-from stemdeck import ALL_STEMS, JOB_FILE, StemDeck, StemDeckError, configured_url, mix_format_for  # noqa: E402
+import stems as separator  # noqa: E402
 
 STEPS = 4
 LITE_STEPS = 2
@@ -245,43 +250,38 @@ def check_points(gp_path, points):
         print(f"  WARNING: {len(points)} bar times but the tab has {bars} bars; a reader will ignore the sync data.")
 
 
-def separate(stemdeck, mix_path, work, deadline):
-    """Run the mix through StemDeck and fetch all six stems: [(name, Path)]. Cancels the StemDeck job and re-raises on any failure."""
-    ext = mix_format_for(mix_path.name)
-    job_id = None
-    try:
-        job_id = stemdeck.submit(mix_path, ALL_STEMS)
-        (work / JOB_FILE).write_text(job_id)
-        print(f"  StemDeck job {job_id}", flush=True)
-        last = [None]
+@contextlib.contextmanager
+def separation_turn():
+    """Hold the lock that lets one separation run at a time, waiting for it if need be. Yields the seconds waited."""
+    path = Path(os.environ.get("DATA_DIR") or tempfile.gettempdir()) / "separate.lock"
+    marker = os.environ.get("GPSYNC_WAITING")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+") as lock:
+        started = time.monotonic()
+        if not platform_compat.try_lock(lock):
+            print("  Waiting for another separation", flush=True)
+            if marker:
+                Path(marker).touch()
+            while not platform_compat.try_lock(lock):
+                time.sleep(0.5)
+            if marker:
+                Path(marker).unlink(missing_ok=True)
+        try:
+            yield time.monotonic() - started
+        finally:
+            platform_compat.unlock(lock)
 
-        def progress(status, fraction, stage):
-            # StemDeck's stage text is often a progress line of its own ("Separating 56%"). Its overall figure (0-100) lags
-            # that and sits near 0 in the stages after separating ("Mixing tracks... 1%"), where it would make a bar go
-            # back from 100%, so the stage is shown as it says it and no figure is added
-            text = stage or status
-            line = f"  {text}"
-            if line != last[0]:
-                last[0] = line
-                print(line, flush=True)
 
-        remaining = max(1, deadline - time.time()) if deadline else None
-        stemdeck.wait(job_id, on_progress=progress, timeout=remaining)
-        stems = []
-        for name in ALL_STEMS:
-            dest = work / f"{name}.{ext}"
-            print(f"  Fetching {name}", flush=True)
-            stemdeck.download_stem(job_id, name, ext, dest)
-            stems.append((name, dest))
-    except Exception:  # StemDeckError, or anything else: do not leave the separation running
-        if job_id:
-            stemdeck.cancel(job_id)
-            stemdeck.delete(job_id)
-            (work / JOB_FILE).unlink(missing_ok=True)
-        raise
-    stemdeck.delete(job_id)
-    (work / JOB_FILE).unlink(missing_ok=True)
-    return stems
+def separate(mix_path, work, deadline):
+    """All six stems of the mix, made in `work`: [(name, Path)]. Time spent waiting for a turn is added to the deadline."""
+    with separation_turn() as waited:
+        return separator.separate(mix_path, work, deadline + waited if deadline else None)
+
+
+def check_separator():
+    """Raises StemsError saying why stems cannot be made, or says what will make them."""
+    info = separator.check()
+    print(f"Stem separator {info['version']} is ready ({', '.join(info['devices'])})", flush=True)
 
 
 def build_pack(out, *, title, artist, gp_path, mix_path, stems, video_id, sync_bytes, backing=None):
@@ -312,13 +312,13 @@ def resume_stems(deadline):
     except (OSError, ValueError, KeyError):
         sys.exit("ERROR: The downloaded audio is no longer there, so the stems cannot be made. Start the song again.")
     try:
-        stemdeck = check_stemdeck(configured_url())
-    except StemDeckError as e:
+        check_separator()
+    except separator.StemsError as e:
         print(f"WARNING: stems skipped: {e}", flush=True)
         return
-    step(3, "Separating stems in StemDeck...")
+    step(3, "Separating stems...")
     try:
-        stems = separate(stemdeck, mix_path, work, deadline)
+        stems = separate(mix_path, work, deadline)
     except Exception as e:
         print(f"WARNING: stems skipped: {e}", flush=True)
         return
@@ -330,19 +330,6 @@ def resume_stems(deadline):
     shutil.rmtree(work, ignore_errors=True)
     print(f"Saved: {out}")
     print("\nDone!")
-
-
-def check_stemdeck(url):
-    """A ready StemDeck client, or raises StemDeckError saying why not."""
-    if not url:
-        raise StemDeckError("StemDeck is not configured or is turned off.")
-    stemdeck = StemDeck(url)
-    info = stemdeck.health()
-    print(f"StemDeck {info['version']} ({info['device'] or 'device unknown'}) is ready", flush=True)
-    for fmt in ("mp3", "flac"):
-        if isinstance(info["formats"], dict) and info["formats"].get(fmt) is False:
-            raise StemDeckError(f"StemDeck's ffmpeg cannot encode {fmt}.")
-    return stemdeck
 
 
 def main():
@@ -361,12 +348,12 @@ def main():
     if args.lite:
         return lite_job(song_id)
 
-    # Stems are used whenever StemDeck is there; without it (or when it fails) that output is skipped.
-    want_stems, stemdeck = not args.no_stems, None
+    # Stems are made whenever the separator is there; without it (or when it fails) that output is skipped.
+    want_stems = not args.no_stems
     if want_stems:
         try:
-            stemdeck = check_stemdeck(configured_url())
-        except StemDeckError as e:
+            check_separator()
+        except separator.StemsError as e:
             print(f"WARNING: stems skipped: {e}", flush=True)
             want_stems = False
 
@@ -417,13 +404,13 @@ def main():
 
     stems = []
     if want_stems:
-        step(3, "Separating stems in StemDeck...")
+        step(3, "Separating stems...")
         try:
-            stems = separate(stemdeck, mix_path, work, deadline)
+            stems = separate(mix_path, work, deadline)
         except Exception as e:
             print(f"  WARNING: stems skipped: {e}", flush=True)
     else:
-        step(3, "Separating stems in StemDeck... skipped")
+        step(3, "Separating stems... skipped")
 
     step(4, "Packing the .mpak files and the Guitar Pro file...")
     sync_bytes = mpak.json_bytes(mpak.build_sync(points, video_id, revision_id))
@@ -451,8 +438,8 @@ def main():
     made = bool(outputs)   # a lite pack alone is not what a full job was asked for
     if made and lite_out.is_file():
         outputs.append(lite_out)
-    if configured_url() and not stems:
-        # The stems are missing but StemDeck is there (or was meant to be): keep what a retry needs.
+    if separator.available() and not stems:
+        # The stems are missing but the separator is there: keep what a retry needs.
         save_resume(work, gp=gp_path.name, mix=mix_path.name, base=base, artist=artist, title=title,
                     revision_id=revision_id, points=points, video_id=video_id)
     else:

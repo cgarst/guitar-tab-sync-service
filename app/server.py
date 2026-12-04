@@ -32,7 +32,6 @@ ROUTES = [  # (method, path, command)
     ("POST", "/delete", "delete"),
     ("POST", "/make", "make"),
     ("POST", "/delete-all", "delete-all"),
-    ("POST", "/stemdeck", "stemdeck"),
     ("POST", "/api/jobs", "api-create"),
     ("GET", "/api/get", "api-create"),
     ("GET", "/api/jobs", "api-list"),

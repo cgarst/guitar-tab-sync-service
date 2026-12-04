@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build static LGPL ffmpeg and ffprobe with libmp3lame for this Mac's architecture: build_ffmpeg_macos.sh <out-dir>
+# Build static LGPL ffmpeg and ffprobe with libmp3lame for an Apple Silicon Mac: build_ffmpeg_macos.sh <out-dir>
 # Only system libraries are linked, so the two programs run on a machine without Homebrew.
 set -eu
 OUT=$1
@@ -20,18 +20,14 @@ echo "$FFMPEG_SHA  ffmpeg.tar.xz" | shasum -a 256 -c -
 tar xf lame.tar.gz
 tar xf ffmpeg.tar.xz
 
-ARCH=$(uname -m)
-[ "$ARCH" = arm64 ] && LAME_ARCH=aarch64 || LAME_ARCH=x86_64
 ( cd "lame-$LAME"
-  ./configure --build="$LAME_ARCH-apple-darwin" --prefix="$WORK/deps" --disable-shared --enable-static --disable-frontend >/dev/null
+  ./configure --build=aarch64-apple-darwin --prefix="$WORK/deps" --disable-shared --enable-static --disable-frontend >/dev/null
   make -j"$JOBS" >/dev/null && make install >/dev/null )
 
 ( cd "ffmpeg-$FFMPEG"
-  # nasm is only needed for the x86 assembly.
-  ASM=; [ "$ARCH" = x86_64 ] && ! command -v nasm >/dev/null && ASM=--disable-x86asm
   ./configure --disable-autodetect --enable-securetransport --enable-zlib --enable-libmp3lame \
     --disable-doc --disable-ffplay --disable-debug --enable-static --disable-shared \
-    --extra-cflags="-I$WORK/deps/include" --extra-ldflags="-L$WORK/deps/lib" $ASM >/dev/null
+    --extra-cflags="-I$WORK/deps/include" --extra-ldflags="-L$WORK/deps/lib" >/dev/null
   make -j"$JOBS" >/dev/null )
 
 mkdir -p "$OUT"

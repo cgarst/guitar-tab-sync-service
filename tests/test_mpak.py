@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Offline tests for MPAK output: python3 tests/test_mpak.py
-Uses tests/fake_upstream and tests/fake_stemdeck.py. The pack is also validated with the reference tool from the public
+Uses tests/fake_upstream and tests/fake_stems.py. The pack is also validated with the reference tool from the public
 MusicPackSpec repository, which is cloned once into the system temp directory (needs git, node 22+, npm and network;
 the validation is skipped when any is missing)."""
-import urllib.request
-import hashlib, json, os, shutil, socket, subprocess, sys, tempfile, time, unittest, zipfile
+import hashlib, json, os, shutil, subprocess, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 FAKE_UP = ROOT / "tests" / "fake_upstream_raw"
+FAKE_STEMS = ROOT / "tests" / "fake_stems.py"
 sys.path.insert(0, str(APP))
 import platform_compat  # noqa: E402
 SPEC_REPO = "https://github.com/cgarst/MusicPackSpec.git"
@@ -32,37 +32,14 @@ def spec_cli():
 STEMS = ["vocals", "drums", "bass", "guitar", "piano", "other"]
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 class Base(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.port = free_port()
-        cls.sd = subprocess.Popen([sys.executable, str(ROOT / "tests" / "fake_stemdeck.py"), str(cls.port)])
-        for _ in range(50):
-            try:
-                socket.create_connection(("127.0.0.1", cls.port), 0.2).close()
-                break
-            except OSError:
-                time.sleep(0.1)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.sd.terminate()
-        cls.sd.wait()
-
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.port}/reset", data=b"", method="POST")).close()
 
     def env(self, **extra):
-        return {**os.environ, "UPSTREAM_DIR": str(FAKE_UP), "STEMDECK_URL": f"http://127.0.0.1:{self.port}",
-                "PYTHONUNBUFFERED": "1", **extra}
+        return {**os.environ, "UPSTREAM_DIR": str(FAKE_UP), "STEMS_BIN": str(FAKE_STEMS), "STEMS_ENABLED": "1",
+                "STEMS_DEVICE": "", "DATA_DIR": str(self.tmp / "data"), "PYTHONUNBUFFERED": "1", **extra}
 
     def job(self, song, **extra):
         out = self.tmp / "out"
@@ -159,24 +136,47 @@ class MpakJob(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("warning", r.stderr)
 
-    def test_no_stemdeck_address_skips_the_stems(self):
-        p, out = self.job("23063", STEMDECK_URL="")
+    WITHOUT_STEMS = ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (full band).mpak",
+                     "Fake Artist - Song 23063 (lite).mpak", "Fake Artist - Song 23063_synced.gp"]
+
+    def test_no_separator_skips_the_stems(self):
+        p, out = self.job("23063", STEMS_BIN=str(self.tmp / "missing"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("stems skipped: The stem separator is not installed.", p.stdout)
+        self.assertEqual(self.names(out), self.WITHOUT_STEMS)
+
+    def test_stems_turned_off_skips_them(self):
+        p, out = self.job("23063", STEMS_ENABLED="0")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("stems skipped", p.stdout)
-        self.assertEqual(self.names(out), ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (full band).mpak", "Fake Artist - Song 23063 (lite).mpak", "Fake Artist - Song 23063_synced.gp"])
+        self.assertEqual(self.names(out), self.WITHOUT_STEMS)
 
-    def test_stemdeck_turned_off_skips_the_stems(self):
-        p, out = self.job("23063", STEMDECK_ENABLED="0")
+    def test_a_separator_that_does_not_start_skips_the_stems(self):
+        p, out = self.job("23063", FAKE_STEMS_PROBE="fail")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("does not start", p.stdout)
+        self.assertEqual(self.names(out), [*self.WITHOUT_STEMS, "work"], "the audio is kept so the stems can be retried")
+
+    def test_a_gpu_that_fails_or_crashes_is_followed_by_the_cpu(self):
+        for gpu in ("fail", "crash"):
+            with self.subTest(gpu):
+                p, out = self.job("23063", FAKE_STEMS_DEVICES="coreml,cpu", FAKE_STEMS_GPU=gpu)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn("separating on the CPU instead", p.stdout)
+                self.assertIn("Separating on cpu", p.stdout)
+                self.assertTrue(list(out.glob("*(stems).mpak")))
+                self.assertFalse((out / "work").exists())
+
+    def test_the_cpu_setting_does_not_try_the_gpu(self):
+        p, out = self.job("23063", FAKE_STEMS_DEVICES="coreml,cpu", FAKE_STEMS_GPU="fail", STEMS_DEVICE="cpu")
+        self.assertIn("Separating on cpu", p.stdout)
+        self.assertNotIn("instead", p.stdout)
+
+    def test_an_ordinary_failure_is_not_run_again(self):
+        p, out = self.job("888", FAKE_STEMS_DEVICES="coreml,cpu")
+        self.assertNotIn("instead", p.stdout)
         self.assertIn("stems skipped", p.stdout)
-        self.assertFalse(list(out.glob("*(stems).mpak")))
-
-    def test_unreachable_stemdeck_skips_the_stems(self):
-        p, out = self.job("23063", STEMDECK_URL=f"http://127.0.0.1:{free_port()}")
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("not answering", p.stdout)
-        self.assertEqual(self.names(out), ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (full band).mpak", "Fake Artist - Song 23063 (lite).mpak", "Fake Artist - Song 23063_synced.gp", "work"],
-                         "the audio is kept so the stems can be retried")
+        self.assertFalse((out / "work" / ".stems-tmp").exists(), "the separator's working files are not kept")
 
     def test_backing_is_the_one_without_the_default_track(self):
         p, out = self.job("999")
@@ -194,7 +194,7 @@ class MpakJob(Base):
     def test_a_failed_separation_keeps_the_other_outputs(self):
         p, out = self.job("888")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("separation blew up (out of memory)", p.stdout, "StemDeck's error_detail names the cause")
+        self.assertIn("separation blew up (out of memory)", p.stdout, "the separator's last line names the cause")
         self.assertEqual(self.names(out), ["Fake Artist - Song 888 (full band + backing).mpak", "Fake Artist - Song 888 (full band).mpak", "Fake Artist - Song 888 (lite).mpak", "Fake Artist - Song 888_synced.gp", "work"])
         self.assertTrue((out / "work" / "resume.json").is_file(), "the audio is kept for a retry")
 
@@ -291,7 +291,7 @@ class LitePack(Base):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         pack = out / "Fake Artist - Song 999 (lite).mpak"
         self.assertEqual([x.name for x in out.iterdir()], [pack.name])
-        self.assertNotIn("StemDeck", p.stdout)
+        self.assertNotIn("separator", p.stdout)
         self.assertIn("[2/2]", p.stdout)
         z = zipfile.ZipFile(pack)
         self.assertFalse([n for n in z.namelist() if n.startswith("audio/")])
@@ -335,7 +335,7 @@ class GpsyncRunner(Base):
 
     def view(self, data, job_id, command="api-job", **extra):
         env = {**os.environ, "DATA_DIR": str(data), "PUBLIC_BASE_URL": "http://h", "v_id": job_id,
-               "STEMDECK_URL": f"http://127.0.0.1:{self.port}", **extra}
+               "STEMS_BIN": str(FAKE_STEMS), "STEMS_ENABLED": "1", **extra}
         out = subprocess.run([sys.executable, str(ROOT / "tests" / "cgi_adapter.py"), command], capture_output=True, text=True, env=env).stdout
         return out.split("\n\n", 1)[-1]
 
@@ -343,7 +343,7 @@ class GpsyncRunner(Base):
                   "Fake Artist - Song 23063 (full band).mpak", "Fake Artist - Song 23063_synced.gp", "Fake Artist - Song 23063 (lite).mpak"]
 
     def test_done_and_lock_released_during_stem_wait(self):
-        data, job_id, proc = self.run_job("23063")
+        data, job_id, proc = self.run_job("23063", FAKE_STEMS_SECONDS="3")
         log = data / "jobs" / job_id / "log.txt"
         released = False
         for _ in range(200):
@@ -358,12 +358,51 @@ class GpsyncRunner(Base):
                 break
             time.sleep(0.05)
         proc.wait(timeout=60)
-        self.assertTrue(released, "sync lock was still held while waiting for StemDeck")
+        self.assertTrue(released, "sync lock was still held while separating")
         job = self.read(data, job_id)
         self.assertEqual((job["status"], job["audio"]), ("done", True))
         self.assertEqual(job["name"], "Fake Artist - Song 23063")
         self.assertEqual(job["files"], self.BEST_FIRST, "every output, best first")
         self.assertEqual(job["file"], self.BEST_FIRST[0])
+
+    def start_runner(self, data, song, job_id, **extra):
+        (data / "jobs" / job_id / "out").mkdir(parents=True)
+        (data / "jobs" / job_id / "job.json").write_text(json.dumps(
+            {"id": job_id, "song": song, "status": "queued", "created": "2026-01-01T00:00:00Z"}))
+        env = self.env(DATA_DIR=str(data), UPSTREAM_PYTHON=sys.executable, **extra)
+        return subprocess.Popen([sys.executable, str(APP / "gpsync.py"), "run", job_id], env=env)
+
+    def test_separations_take_turns(self):
+        data, events = self.tmp / "data", self.tmp / "events"
+        slow = {"FAKE_STEMS_SECONDS": "2", "FAKE_STEMS_EVENTS": str(events)}
+        runs = [self.start_runner(data, "23063", f"23063-aaaaa{i}", **slow) for i in range(2)]
+        for p in runs:
+            p.wait(timeout=60)
+        self.assertEqual([line.split()[0] for line in events.read_text().splitlines()], ["start", "end", "start", "end"])
+        logs = [(data / "jobs" / f"23063-aaaaa{i}" / "log.txt").read_text() for i in range(2)]
+        self.assertEqual(sum("Waiting for another separation" in log for log in logs), 1)
+        for i in range(2):
+            self.assertIn("Fake Artist - Song 23063 (stems).mpak", self.read(data, f"23063-aaaaa{i}")["files"])
+
+    def test_waiting_for_a_turn_does_not_count_toward_the_time_limit(self):
+        data = self.tmp / "data"
+        data.mkdir()
+        with open(data / "separate.lock", "a+") as lock:
+            self.assertTrue(platform_compat.try_lock(lock))
+            p = self.start_runner(data, "23063", "23063-abc123", MPAK_JOB_TIMEOUT="8")
+            log = data / "jobs" / "23063-abc123" / "log.txt"
+            for _ in range(100):
+                if log.exists() and "Waiting for another separation" in log.read_text():
+                    break
+                time.sleep(0.1)
+            time.sleep(10)   # past the limit
+            self.assertIsNone(p.poll(), log.read_text())
+            platform_compat.unlock(lock)
+        p.wait(timeout=30)
+        job = self.read(data, "23063-abc123")
+        self.assertEqual(job["status"], "done", job.get("error"))
+        self.assertIn("Fake Artist - Song 23063 (stems).mpak", job["files"], log.read_text())
+        self.assertFalse((data / "jobs" / "23063-abc123" / "waiting").exists())
 
     def test_job_view_lists_the_outputs_by_level(self):
         data, job_id, proc = self.run_job("23063")
@@ -376,18 +415,18 @@ class GpsyncRunner(Base):
         self.assertEqual([(o["level"], o["available"]) for o in v["outputs"]], [(1, True), (2, True), (3, True), (4, True), (5, True)])
 
     def test_job_shows_unavailable_stems_with_the_reason(self):
-        data, job_id, proc = self.run_job("23063", STEMDECK_URL="")
+        data, job_id, proc = self.run_job("23063", STEMS_ENABLED="0")
         proc.wait(timeout=60)
         v = json.loads(self.view(data, job_id))
         self.assertEqual([(o["level"], o["available"]) for o in v["outputs"]], [(1, True), (2, True), (3, True), (4, True), (5, False)])
-        self.assertIn("not configured or is turned off", v["outputs"][4]["reason"])
+        self.assertIn("Stems are turned off", v["outputs"][4]["reason"])
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
         self.assertRegex(page, r'<h3>Level 2<span class="kind">GP &middot; [\d.]+ KB</span></h3>')
         self.assertNotIn('aria-label="Download MPAK with Stems"', page, "an output that was not made has no download button")
         self.assertLess(page.index("MPAK with Full Band + Backing"), page.index("MPAK with Stems"), "listed in level order")
-        self.assertIn("StemDeck is not configured or is turned off", page)
-        self.assertIn('aria-label="Make Level 5"', page, "StemDeck is on now, so the stems can be made")
-        off = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}", STEMDECK_URL="")
+        self.assertIn("Stems are turned off", page)
+        self.assertIn('aria-label="Make Level 5"', page, "stems are on now, so they can be made")
+        off = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}", STEMS_ENABLED="0")
         self.assertIn("disabled>Not made</button>", off)
         self.assertNotIn("Not made:", off)
 
@@ -416,7 +455,7 @@ class GpsyncRunner(Base):
         self.assertIn(f'name="id" value="{job_id}"', page)
         # Retry: the detached runner finishes the job again with the stems pack added.
         run = subprocess.run([sys.executable, str(ROOT / "tests" / "cgi_adapter.py"), "api-retry-stems"], capture_output=True, text=True,
-                             env={**env, "v_id": job_id, "UPSTREAM_PYTHON": sys.executable, "STEMDECK_URL": f"http://127.0.0.1:{self.port}"})
+                             env={**env, "v_id": job_id, "UPSTREAM_PYTHON": sys.executable, "STEMS_BIN": str(FAKE_STEMS)})
         self.assertIn("202", run.stdout.split("\n\n")[0], run.stdout + run.stderr)
         for _ in range(300):
             job = self.read(data, job_id)
@@ -503,7 +542,7 @@ class GpsyncRunner(Base):
         self.assertEqual(self.read(data, job_id)["status"], "done")
 
     def test_a_running_job_offers_no_files(self):
-        data, job_id, proc = self.run_job("23063")
+        data, job_id, proc = self.run_job("23063", FAKE_STEMS_SECONDS="3")
         log = data / "jobs" / job_id / "log.txt"
         for _ in range(200):
             if log.exists() and "[3/4]" in log.read_text():

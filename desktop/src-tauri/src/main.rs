@@ -26,20 +26,19 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::channels::Channel;
 
-/// The port tried first. Not 8000 (StemDeck's) or 8080 (the Docker service's).
+/// The port tried first. Not 8000, which many local servers take, or 8080 (the Docker service's).
 const DEFAULT_PORT: u16 = 47810;
 
 /// `settings.json` in the app's config folder. Written with these defaults on first start. The Settings and Updates dialogs
-/// change it; the StemDeck values are changed only by editing it and restarting the app.
+/// change it.
 /// The port and token are kept so that an address copied into another app (MajesticTab) keeps working.
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     port: u16,
     token: String,
-    stemdeck_url: String,
-    /// Where the user's own StemDeck is, when it is not found by itself (the .app, or StemDeck.exe).
-    stemdeck_path: String,
+    /// What separates the stems: empty uses the GPU where there is one, "cpu" does not.
+    stems_device: String,
     youtube_proxy_url: String,
     /// Where downloaded files go; empty means "Tab Sync" in the Downloads folder.
     download_dir: String,
@@ -61,8 +60,7 @@ impl Default for Settings {
         Settings {
             port: DEFAULT_PORT,
             token: String::new(),
-            stemdeck_url: "http://127.0.0.1:8000".into(),
-            stemdeck_path: String::new(),
+            stems_device: String::new(),
             youtube_proxy_url: String::new(),
             download_dir: String::new(),
             file_ttl_minutes: 0,
@@ -193,18 +191,15 @@ fn start_server(app: &AppHandle, settings: &Settings) -> Result<(Child, PathBuf)
         .env("PORT", settings.port.to_string())
         .env("PUBLIC_BASE_URL", &base)
         .env("AUTH_TOKEN", &settings.token)
-        .env("STEMDECK_URL", &settings.stemdeck_url)
-        .env("STEMDECK_ENABLED", "1")
+        .env("STEMS_ENABLED", "1")
+        .env("STEMS_DEVICE", &settings.stems_device)
+        .env("STEMS_BIN", runtime.join(if cfg!(windows) { "bin/stems.exe" } else { "bin/stems" }))
         .env("YOUTUBE_PROXY_URL", &settings.youtube_proxy_url)
         .env("FILE_TTL_MINUTES", settings.file_ttl_minutes.to_string())
         .env("JOB_TTL_MINUTES", settings.job_ttl_minutes.to_string())
         .env("OPEN_LINK_TEMPLATE", &settings.open_link_template)
         .env("OPEN_LINK_LABEL", &settings.open_link_label)
         .env("GPSYNC_DESKTOP", "1")
-        // The app's own StemDeck (install, run, uninstall on the front page) lives here.
-        .env("GPSYNC_STEMDECK_DIR", data.join("stemdeck"))
-        .env("GPSYNC_BIN_DIR", runtime.join("bin"))
-        .env("GPSYNC_STEMDECK_APP", &settings.stemdeck_path)
         .env("GPSYNC_EXIT_ON_STDIN_EOF", "1")
         .stdin(Stdio::piped())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -269,7 +264,7 @@ fn fetch(port: u16, path: &str) -> Option<String> {
     String::from_utf8(reply).ok()?.split_once("\r\n\r\n").map(|(_, body)| body.to_string())
 }
 
-/// How many jobs (or a StemDeck install) quitting now would stop. None when the server does not answer.
+/// How many jobs quitting now would stop. 0 when the server does not answer.
 fn active_jobs(app: &AppHandle) -> u64 {
     let Some((port, token)) = app.try_state::<Address>().map(|a| (a.port, a.token.clone())) else { return 0 };
     fetch(port, &format!("/healthz?token={token}"))
