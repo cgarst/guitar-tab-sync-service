@@ -192,7 +192,7 @@ def lite_job(song_id):
     import sync
 
     step(1, "Fetching the tab and sync points...", LITE_STEPS)
-    work = Path("work")
+    work = Path("work-lite")   # not work/: this also runs in a finished job, which may keep audio there for "Make stems"
     work.mkdir(exist_ok=True)
     try:
         meta = sync.fetch_song_meta(song_id)

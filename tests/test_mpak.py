@@ -371,7 +371,7 @@ class GpsyncRunner(Base):
         self.assertEqual([(o["tier"], o["available"]) for o in v["outputs"]], [("lite", True), ("good", True), ("better", True), ("best", False)])
         self.assertIn("not configured or is turned off", v["outputs"][3]["reason"])
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
-        self.assertIn('<h3>Good<span class="kind">GP</span></h3>', page)
+        self.assertRegex(page, r'<h3>Good<span class="kind">GP &middot; [\d.]+ KB</span></h3>')
         self.assertNotIn('aria-label="Download MPAK with Stems"', page, "an output that was not made has no download button")
         self.assertLess(page.index("MPAK with Full Band + Backing"), page.index("MPAK with Stems"), "listed good, better, best")
         self.assertIn("StemDeck is not configured or is turned off", page)
@@ -442,7 +442,9 @@ class GpsyncRunner(Base):
         v = json.loads(self.view(data, job_id))
         self.assertEqual((v["lite"], v["steps"], [o["tier"] for o in v["outputs"] if o["available"]]), (True, 2, ["lite"]))
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
-        self.assertIn(">Full download</button>", page)
+        self.assertIn(">Download</button>", page)
+        self.assertNotIn(">Full download<", page)
+        self.assertRegex(page, r"MPAK with YouTube Only &middot; [\d.]+ (KB|MB|GB)<", "each file shows its size")
         self.assertIn("MPAK with Stems", page, "the other outputs are listed too")
         self.assertNotIn("skipped in a lite download", page, "the button says it")
         self.assertNotIn('aria-label="Download MPAK with Stems"', page)
@@ -456,6 +458,37 @@ class GpsyncRunner(Base):
             p = subprocess.run([sys.executable, "-c", code], cwd=APP, capture_output=True, text=True,
                                env=self.env(DATA_DIR=str(data), **env))
         self.assertEqual(p.stdout.strip(), "False True", p.stderr)
+
+    def test_lite_is_added_to_a_finished_full_job_that_lacks_it(self):
+        data, job_id, proc = self.run_job("23063")
+        proc.wait(timeout=60)
+        job = self.read(data, job_id)
+        lite = "Fake Artist - Song 23063 (lite).mpak"
+        (data / "jobs" / job_id / "out" / lite).unlink()   # as left by a version from before there were lite packs
+        job.update(code="older", files=[n for n in job["files"] if n != lite])
+        (data / "jobs" / job_id / "job.json").write_text(json.dumps(job))
+        env = self.env(DATA_DIR=str(data), UPSTREAM_PYTHON=sys.executable, UPSTREAM_DIR=str(FAKE_UP))
+
+        def request(extra=""):
+            code = ("import gpsync; gpsync.spawn_runner=lambda *a: None; " + extra +
+                    "j, created = gpsync.create_job('23063', lite=True); print(j['id'], created)")
+            p = subprocess.run([sys.executable, "-c", code], cwd=APP, capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout.split()
+
+        self.assertEqual(request(), [job_id, "True"])
+        running = json.loads(self.view(data, job_id))
+        self.assertEqual((running["status"], running["steps"]), ("running", 2))
+        subprocess.run([sys.executable, str(APP / "gpsync.py"), "lite", job_id], env=env, timeout=60, check=True)
+        after = self.read(data, job_id)
+        self.assertEqual((after["status"], after["files"]), ("done", self.BEST_FIRST), self.view(data, job_id))
+        self.assertEqual((after["started"], after["finished"]), (job["started"], job["finished"]))
+        self.assertEqual(request(), [job_id, "False"], "asking again gets the same listing, with nothing to do")
+        self.assertEqual([p.name for p in (data / "jobs").iterdir()], [job_id])
+        # A restart in the middle leaves the job done, with the files it had.
+        request("j = gpsync.read_job('%s'); del j['lite_code']; gpsync.write_job(j); " % job_id)
+        subprocess.run([sys.executable, str(APP / "gpsync.py"), "recover"], env=env, timeout=60, check=True)
+        self.assertEqual(self.read(data, job_id)["status"], "done")
 
     def test_a_full_job_offers_the_lite_pack_before_it_is_done(self):
         data, job_id, proc = self.run_job("23063")

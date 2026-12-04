@@ -8,6 +8,7 @@ From a shell this file also runs the housekeeping and background commands:
     recover          fail jobs left unfinished by a previous container
     sweep            delete expired files and jobs (FILE_TTL_MINUTES, JOB_TTL_MINUTES)
     run <job-id>     the detached runner that executes mpak_job.py for one job
+    lite <job-id>    the detached runner that adds the lite pack to a done job
 
 Stdlib only. Job state lives in $DATA_DIR/jobs/<id>/{job.json,log.txt,out/}.
 """
@@ -320,7 +321,8 @@ _create_lock = threading.Lock()
 
 def create_job(song, force=False, matched=None, name=None, lite=False):
     """Return (job, created). Reuses a queued/running job, or a done one made by the current code, for the same song. A lite
-    job never stands in for a full one; a done full job, which has the lite pack too, serves a lite request.
+    job never stands in for a full one; a done full job serves a lite request, and has the lite pack added to it first when
+    it has none made by the current code (`created` is then true: work was started).
     Serialized, so two requests for the same song at once start one job."""
     with _create_lock:
         return _create_job(song, force, matched, name, lite)
@@ -340,6 +342,14 @@ def _create_job(song, force, matched, name=None, lite=False):
                 elif lite and not (j["status"] == "done" and any(n.endswith("(lite).mpak") for n in j.get("files") or [])):
                     continue
                 return j, False
+        if lite:
+            for j in all_jobs():
+                if (j["song"] == song and j["status"] == "done" and not (j.get("lite") or j.get("purged"))
+                        and (JOBS / j["id"] / "out" / j.get("file", "")).is_file()):
+                    if j.get("lite_code") == version and any(n.endswith("(lite).mpak") for n in j.get("files") or []):
+                        return j, False
+                    add_lite(j, version)
+                    return j, True
     job_id = f"{song}-{secrets.token_hex(3)}"
     (JOBS / job_id / "out").mkdir(parents=True)
     job = {"id": job_id, "song": song, "status": "queued", "created": now(), "code": version}
@@ -358,7 +368,7 @@ _runners = []   # the runner processes this process started and that are still a
 
 
 def spawn_runner(command, job_id):
-    """Start a detached runner (`run` or `stems`) for a job."""
+    """Start a detached runner (`run`, `stems` or `lite`) for a job."""
     proc = subprocess.Popen(
         [sys.executable, os.path.abspath(__file__), command, job_id],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -463,7 +473,7 @@ def progress_of(text):
 
 
 TIERS = (  # an `all` job's outputs, worst to best: (tier, title, what it is, file-name marker)
-    ("lite", "Lite", "Tab and YouTube sync, no audio files; needs a connection to play", "(lite).mpak"),
+    ("lite", "Lite", "Music Pack with YouTube sync that needs a connection to play", "(lite).mpak"),
     ("good", "Good", "Guitar Pro file with the full band audio embedded", "_synced.gp"),
     ("better", "Better", "Music Pack with the full band and backing as two recordings", "(full band + backing).mpak"),
     ("best", "Best", "Music Pack with the stems separated by StemDeck", "(stems).mpak"),
@@ -531,7 +541,7 @@ def view(job, output=DEFAULT_OUTPUT):
     v = {
         "id": job["id"], "song": job["song"], "status": job["status"],
         "name": job.get("name") or info["name"],
-        "step": info["step"], "steps": LITE_STEPS if job.get("lite") else STEPS,
+        "step": info["step"], "steps": LITE_STEPS if job.get("lite") or job.get("adding_lite") else STEPS,
         "created": job["created"], "started": job.get("started"), "finished": job.get("finished"),
         "error": job.get("error"),
         # Run time (elapsed so far while running) and time spent waiting in the queue.
@@ -767,6 +777,53 @@ def run_stems(job_id):
     cancel_stemdeck_job(stemdeck_job)
 
 
+def add_lite(job, version):
+    """Start making the lite pack inside a done full job, so the song keeps its one listing. The caller holds _create_lock."""
+    (JOBS / job["id"] / STOP).unlink(missing_ok=True)
+    # The job's own times are put back afterwards: they say how long the song took.
+    job.update(status="running", adding_lite={"started": job.get("started"), "finished": job.get("finished"), "code": version},
+               started=now(), finished=None)
+    write_job(job)
+    spawn_runner("lite", job["id"])
+
+
+def end_adding_lite(job, made):
+    """Make a job that was getting a lite pack done again, with the files it now has."""
+    before = job.pop("adding_lite")
+    files = output_files(JOBS / job["id"] / "out")
+    job.update(status="done", started=before["started"], finished=before["finished"], files=files,
+               file=files[0] if files else job.get("file"), error=None)
+    if made:
+        job["lite_code"] = before["code"]
+    write_job(job)
+
+
+def run_add_lite(job_id):
+    """The detached runner for add_lite. Like a lite job it downloads nothing from YouTube, so it takes no sync lock. The
+    job is done again whatever happens: its other outputs are still there."""
+    job = read_job(job_id)
+    if not job:
+        return
+    d = JOBS / job_id
+    env = {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1", **proxy_env()}
+    rc, error = None, None
+    with open(d / "log.txt", "ab", buffering=0) as log:
+        log.write(b"\n--- Making the lite pack ---\n")
+        try:
+            rc = run_child([PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"], "--lite"],
+                           d / "out", log, env, MPAK_TIMEOUT, should_stop=lambda: stop_requested(job_id))
+        except Stopped:
+            error = "Stopped"
+        except subprocess.TimeoutExpired:
+            error = f"Timed out after {MPAK_TIMEOUT}s"
+        if rc != 0:
+            lines = [l.strip() for l in read_log(job_id).splitlines() if l.strip()]
+            log.write(f"WARNING: could not make the lite pack: {error or lines[-1]}\n".encode())
+    shutil.rmtree(d / "out" / "work-lite", ignore_errors=True)
+    end_adding_lite(job, rc == 0)
+    (d / STOP).unlink(missing_ok=True)
+
+
 def kept_for_retry(out, job):
     """The files a done job had before "Make stems": its outputs and the audio and tab in work/."""
     keep = {out / n for n in job.get("files") or [job.get("file")] if n}
@@ -804,7 +861,9 @@ def retry_stems(job_id):
 
 def recover():
     for j in all_jobs():
-        if j["status"] in ("queued", "running"):
+        if j.get("adding_lite"):
+            end_adding_lite(j, False)
+        elif j["status"] in ("queued", "running"):
             j.update(status="failed", error="Interrupted by a service restart", finished=now())
             write_job(j)
 
@@ -1084,7 +1143,7 @@ progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress
 .warn{color:var(--mute)}.err{color:var(--err);font-weight:500}
 pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:12px;
 overflow:auto;font:.8125rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-height:340px;white-space:pre-wrap}
-@media(max-width:520px){main{padding:24px 16px 48px}main>form{flex-wrap:wrap}main>form input{flex:1 1 100%}main>form button{width:100%}main>form .split{width:100%}.file .btn{width:100%}.file .na{width:100%}}
+@media(max-width:520px){main{padding:24px 16px 48px}main>form{flex-wrap:wrap}main>form input{flex:1 1 100%}main>form button{width:100%}.file .btn{width:100%}.file .na{width:100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}button:active,.btn:active{transform:none}}
 """
 
@@ -1237,11 +1296,11 @@ LITE_NOTE = "Tab and YouTube sync only. No audio files or stems."
 
 
 def download_button(lite=False, alt=False):
-    """A form's submit button with an arrow that opens the other kind of download. `lite` swaps which is which. The main button
+    """A search result's submit button with an arrow that opens the other kind of download. `lite` swaps which is which. The main button
     comes first, so Enter in the form presses it."""
     cls = ' class="btn alt"' if alt else ""
     flag = ' name="lite" value="1"'
-    label, other = ("Lite download", "Full download") if lite else ("Download", "Lite download")
+    label, other = ("Lite download", "Download") if lite else ("Download", "Lite download")
     note = "The Guitar Pro file and Music Packs, with audio." if lite else LITE_NOTE
     return (f'<div class="split"><button{cls}{flag if lite else ""}>{label}</button>'
             '<details class="more"><summary aria-label="More download options" title="More download options"></summary>'
@@ -1451,7 +1510,7 @@ def index():
 <h1>Tab Sync Service</h1><p class="sub">Tab, full band and backing audio, and stems.</p>
 {stems_note}<form method="post" action="/get" id="search">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
-{download_button()}</form>
+<button>Download</button></form>
 {card}{recent}""" + (STEMDECK_REMIND_DIALOG + STEMDECK_REMIND_JS if card else "")
          + (STEMDECK_POLL_JS if DESKTOP and stemdeck_manager.enabled() else ""), stemdeck=sd)
 
@@ -1522,7 +1581,8 @@ def delete_button(job_id, hidden=False):
 
 def stop_button(job):
     retrying = (JOBS / job["id"] / "out" / "work" / "resume.json").is_file() and job.get("files")
-    ask = "Stop making the stems?" if retrying else "Stop this job and delete the files it made?"
+    ask = ("Stop making the lite pack?" if job.get("adding_lite") else
+           "Stop making the stems?" if retrying else "Stop this job and delete the files it made?")
     return (f'<form method="post" action="/stop" style="margin:0" onsubmit="return confirm(&quot;{ask}&quot;)">'
             f'<input type="hidden" name="id" value="{esc(job["id"])}"><button class="btn alt small">Stop</button></form>')
 
@@ -1540,6 +1600,19 @@ def again_button(job, label, title, lite=False):
     """A button that starts a download of this job's song, as the front page does."""
     return (f'<form method="post" action="/get" style="margin:0"><input type="hidden" name="song" value="{esc(job["song"])}">'
             f'<button class="btn alt" title="{esc(title)}"{" name=lite value=1" if lite else ""}>{esc(label)}</button></form>')
+
+
+def file_size(job_id, name):
+    """" · 12 MB" for a job's output file, to follow its kind; nothing when the file is not there."""
+    try:
+        n = (JOBS / job_id / "out" / name).stat().st_size
+    except OSError:
+        return ""
+    for unit in ("KB", "MB", "GB"):
+        n /= 1000
+        if n < 999.5 or unit == "GB":
+            break
+    return f" &middot; {n:.1f} {unit}" if n < 9.95 else f" &middot; {n:.0f} {unit}"
 
 
 def job_page():
@@ -1575,8 +1648,9 @@ def job_page():
         primary = None if v.get("open_url") else next((o["tier"] for o in reversed(outputs) if o["available"]), None)
         rows = []
         for o in outputs:
-            kind = {"lite": "MPAK, YouTube only", "best": "MPAK with Stems", "better": "MPAK with Full Band + Backing", "good": "GP"}[o["tier"]]
-            info = f'<div class="info"><h3>{esc(o["title"])}<span class="kind">{esc(kind)}</span></h3><p class="meta">{esc(o["description"])}</p>'
+            kind = {"lite": "MPAK with YouTube Only", "best": "MPAK with Stems", "better": "MPAK with Full Band + Backing", "good": "GP"}[o["tier"]]
+            size = file_size(job["id"], o["name"]) if o["available"] else ""
+            info = f'<div class="info"><h3>{esc(o["title"])}<span class="kind">{esc(kind)}{size}</span></h3><p class="meta">{esc(o["description"])}</p>'
             if o["available"]:
                 cls = "btn" if o["tier"] == primary else "btn alt"
                 action = f'<a class="{cls}" href="{esc(o["file_url"])}" aria-label="Download {esc(kind)}">Download</a>'
@@ -1585,7 +1659,7 @@ def job_page():
                 if o["reason"] not in ("not made", LITE_SKIPPED):
                     info += f'<p class="meta">{esc(o["reason"][:1].upper() + o["reason"][1:])}</p>'
                 if v.get("lite"):
-                    action = again_button(job, "Full download", "Start the full download, which makes Good, Better and Best")
+                    action = again_button(job, "Download", "Start the full download, which makes Good, Better and Best")
                 elif o["tier"] == "lite":   # a job from before there were lite packs
                     action = again_button(job, "Make Lite", "Make the lite pack as a new job", lite=True)
                 elif o["tier"] == "best" and v.get("can_retry_stems"):
@@ -1600,7 +1674,7 @@ def job_page():
     lite = early_lite(job)
     if lite:
         _, title, what, _ = TIERS[0]
-        parts.append(f'<h2>Files</h2><div class="files"><div class="file t-lite"><div class="info"><h3>{title}<span class="kind">MPAK, YouTube only</span></h3>'
+        parts.append(f'<h2>Files</h2><div class="files"><div class="file t-lite"><div class="info"><h3>{title}<span class="kind">MPAK with YouTube Only{file_size(job["id"], lite)}</span></h3>'
                      f'<p class="meta">{what}</p></div><a class="btn" href="{esc(job_file_url(job["id"], lite))}" aria-label="Download Lite MPAK">Download</a></div></div>')
     if v.get("stopped"):
         parts.append('<p class="warn">The job was stopped and its files were deleted.</p>')
@@ -1673,9 +1747,9 @@ def dispatch(command, params, headers):
 
 if __name__ == "__main__":
     JOBS.mkdir(parents=True, exist_ok=True)
-    if len(sys.argv) == 3 and sys.argv[1] in ("run", "stems"):
-        {"run": run, "stems": run_stems}[sys.argv[1]](sys.argv[2])
+    if len(sys.argv) == 3 and sys.argv[1] in ("run", "stems", "lite"):
+        {"run": run, "stems": run_stems, "lite": run_add_lite}[sys.argv[1]](sys.argv[2])
     elif len(sys.argv) == 2 and sys.argv[1] in ("recover", "sweep"):
         {"recover": recover, "sweep": sweep}[sys.argv[1]]()
     else:
-        sys.exit(f"usage: {sys.argv[0]} recover | sweep | run <job-id> | stems <job-id>   (the server is server.py)")
+        sys.exit(f"usage: {sys.argv[0]} recover | sweep | run <job-id> | stems <job-id> | lite <job-id>   (the server is server.py)")
