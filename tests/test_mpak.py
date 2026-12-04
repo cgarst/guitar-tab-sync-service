@@ -386,8 +386,10 @@ class GpsyncRunner(Base):
         self.assertNotIn('aria-label="Download MPAK with Stems"', page, "an output that was not made has no download button")
         self.assertLess(page.index("MPAK with Full Band + Backing"), page.index("MPAK with Stems"), "listed in level order")
         self.assertIn("StemDeck is not configured or is turned off", page)
-        self.assertIn("disabled>Not made</button>", page)
-        self.assertNotIn("Not made:", page)
+        self.assertIn('aria-label="Make Level 5"', page, "StemDeck is on now, so the stems can be made")
+        off = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}", STEMDECK_URL="")
+        self.assertIn("disabled>Not made</button>", off)
+        self.assertNotIn("Not made:", off)
 
     def test_a_failed_job_page_offers_retry_and_a_good_one_does_not(self):
         data, job_id, proc = self.run_job("777", GPSYNC_RETRY_PAUSE="0")
@@ -410,7 +412,7 @@ class GpsyncRunner(Base):
                          ("done", True, [(1, True), (2, True), (3, True), (4, True), (5, False)]))
         self.assertIn("out of memory", v["outputs"][4]["reason"])
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
-        self.assertIn('action="/retry-stems"', page)
+        self.assertIn('aria-label="Make Level 5"', page)
         self.assertIn(f'name="id" value="{job_id}"', page)
         # Retry: the detached runner finishes the job again with the stems pack added.
         run = subprocess.run([sys.executable, str(ROOT / "tests" / "cgi_adapter.py"), "api-retry-stems"], capture_output=True, text=True,
@@ -426,7 +428,7 @@ class GpsyncRunner(Base):
         v = json.loads(self.view(data, job_id))
         self.assertEqual([(o["level"], o["available"]) for o in v["outputs"]], [(1, True), (2, True), (3, True), (4, True), (5, True)])
         self.assertFalse(v["can_retry_stems"])
-        self.assertNotIn('action="/retry-stems"', self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}"))
+        self.assertNotIn('action="/make"', self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}"))
 
     def test_no_retry_when_stems_are_off_or_the_job_is_not_done(self):
         data, job_id, proc = self.run_job("23063")
@@ -522,7 +524,50 @@ class GpsyncRunner(Base):
         job = self.read(data, job_id)
         job["files"] = [n for n in job["files"] if "(lite)" not in n]
         (data / "jobs" / job_id / "job.json").write_text(json.dumps(job))
-        self.assertIn(">Make Level 1<", self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}"))
+        self.assertIn('aria-label="Make Level 1"', self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}"))
+
+    def make(self, song, remove, output, **extra):
+        """A done job that lacks the files with the `remove` markers, then asked to make `output`; its runner is run here."""
+        data, job_id, proc = self.run_job(song)
+        proc.wait(timeout=60)
+        job = self.read(data, job_id)
+        for name in [n for n in job["files"] if any(m in n for m in remove)]:
+            (data / "jobs" / job_id / "out" / name).unlink()
+            job["files"].remove(name)
+        job["file"] = job["files"][0]
+        (data / "jobs" / job_id / "job.json").write_text(json.dumps(job))
+        shutil.rmtree(data / "jobs" / job_id / "out" / "work", ignore_errors=True)
+        env = self.env(DATA_DIR=str(data), UPSTREAM_PYTHON=sys.executable, UPSTREAM_DIR=str(FAKE_UP), **extra)
+        code = f"import gpsync; gpsync.spawn_runner=lambda *a: print(a[0]); print(gpsync.make_output('{job_id}', {output}))"
+        p = subprocess.run([sys.executable, "-c", code], cwd=APP, capture_output=True, text=True, env=env, timeout=60)
+        runner, err = p.stdout.split()
+        self.assertEqual((runner, err), ("add", "None"), p.stderr)
+        self.assertEqual(self.read(data, job_id)["status"], "queued")
+        subprocess.run([sys.executable, str(APP / "gpsync.py"), "add", job_id], env=env, timeout=60, check=True)
+        after = self.read(data, job_id)
+        self.assertEqual((after["status"], after["started"], after["finished"]), ("done", job["started"], job["finished"]))
+        self.assertFalse((data / "jobs" / job_id / "out" / "work-add").exists())
+        self.assertNotIn("adding", after)
+        return data, job_id, after
+
+    def test_a_missing_level_is_added_to_a_finished_job(self):
+        data, job_id, job = self.make("23063", ["(full band).mpak", "(stems).mpak", "_synced.gp"], 3)
+        # The other missing files that the run makes come along; stems only when asked for, with the audio kept for them.
+        self.assertEqual(job["files"], self.BEST_FIRST[1:])
+        self.assertTrue((data / "jobs" / job_id / "out" / "work" / "resume.json").is_file())
+        self.assertTrue(json.loads(self.view(data, job_id))["can_retry_stems"])
+
+    def test_missing_stems_without_kept_audio_are_downloaded_again(self):
+        data, job_id, job = self.make("23063", ["(stems).mpak"], 5)
+        self.assertEqual(job["files"], self.BEST_FIRST)
+        self.assertFalse((data / "jobs" / job_id / "out" / "work").exists())
+
+    def test_a_level_that_still_cannot_be_made_says_why(self):
+        data, job_id, job = self.make("556", [], 4)
+        v = json.loads(self.view(data, job_id))
+        level4 = v["outputs"][3]
+        self.assertEqual((level4["available"], level4["can_make"]), (False, True))
+        self.assertIn("no backing video", level4["reason"])
 
     def test_a_job_that_skips_stems_never_serves_a_request_for_them(self):
         data, job_id, proc = self.run_job("23063")

@@ -665,6 +665,82 @@
           }
         }
       }
+    },
+    "/api/job/make": {
+      "post": {
+        "operationId": "makeOutput",
+        "summary": "Make a missing output of a finished job",
+        "description": "Makes the output named by `output` and adds it to the same job. Only for an output whose `can_make` is true. `lite` downloads no audio; `stems` uses the audio the job kept, when it has it; otherwise the song is downloaded again, and any other missing output that this makes is added too (stems only when asked for). The job is `queued` or `running` meanwhile, and `done` again when it ends (poll `getJob`), also when the output could not be made: its `reason` then says why. Returns `409` when it cannot be made.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "name": "output",
+            "in": "query",
+            "required": true,
+            "description": "The output to make.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "stems",
+                "backing",
+                "band",
+                "gp",
+                "lite"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`output` is missing or unknown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The output cannot be made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1077,6 +1153,10 @@
                 },
                 "available": {
                   "type": "boolean"
+                },
+                "can_make": {
+                  "type": "boolean",
+                  "description": "true: `POST /api/job/make` can add this missing output to the job."
                 },
                 "name": {
                   "type": "string"

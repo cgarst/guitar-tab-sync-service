@@ -12,7 +12,7 @@ skips that pack.
 Every job also makes a lite pack (Level 1 to people): the tab, and each of the source's videos as a YouTube recording with
 its own sync, with no audio files. With `--lite` that is all a job makes, in two steps (1 tab and sync points, 2 pack): nothing is downloaded from
 YouTube, and neither ffmpeg nor StemDeck is used.
-With `--resume` (the "Make stems" button) it runs steps 3 and 4 from the files a job without stems left in work/.
+With `--resume` (the "Make" button for Level 5) it runs steps 3 and 4 from the files a job without stems left in work/.
 Steps (printed as [n/4]; parsed by gpsync.py):
     1 tab and audio (song metadata, video points, tab, audio)   2 backing audio   3 stems (StemDeck)   4 pack
 The runner's shared sync lock is released after step 2 (this creates the file named by GPSYNC_LOCK_RELEASE): StemDeck queues its own work, and the
@@ -193,7 +193,7 @@ def lite_job(song_id):
     import sync
 
     step(1, "Fetching the tab and sync points...", LITE_STEPS)
-    work = Path("work-lite")   # not work/: this also runs in a finished job, which may keep audio there for "Make stems"
+    work = Path("work-lite")   # not work/: this also runs in a finished job, which may keep audio there for the stems
     work.mkdir(exist_ok=True)
     try:
         meta = sync.fetch_song_meta(song_id)
@@ -292,7 +292,7 @@ def build_pack(out, *, title, artist, gp_path, mix_path, stems, video_id, sync_b
     mpak.write_mpak(out, manifest, sync_bytes, gp_path, mix_path, stems, backing=backing)
 
 
-RESUME = "resume.json"   # work/resume.json: what "Make stems" needs when a job has no stems
+RESUME = "resume.json"   # work/resume.json: what making the stems later needs when a job has no stems
 
 
 def save_resume(work, **state):

@@ -2,13 +2,14 @@
 """Request handlers and job runner for the Guitar Pro sync service.
 
 server.py serves HTTP and calls `dispatch(command, params, headers)` for each request. The commands (COMMANDS):
-    index | start | job | stop | delete | retry-stems | delete-all | stemdeck | api-delete | api-stop | api-retry-stems | api-create | api-list | api-job | api-file | api-search | health
-    | openapi | opensearch
+    index | start | job | stop | delete | make | delete-all | stemdeck | api-delete | api-stop | api-retry-stems | api-make | api-create
+    | api-list | api-job | api-file | api-search | health | openapi | opensearch
 From a shell this file also runs the housekeeping and background commands:
     recover          fail jobs left unfinished by a previous container
     sweep            delete expired files and jobs (FILE_TTL_MINUTES, JOB_TTL_MINUTES)
     run <job-id>     the detached runner that executes mpak_job.py for one job
     lite <job-id>    the detached runner that adds the lite pack to a done job
+    add <job-id>     the detached runner that downloads a done job's song again to add the outputs it lacks
 
 Stdlib only. Job state lives in $DATA_DIR/jobs/<id>/{job.json,log.txt,out/}.
 """
@@ -353,7 +354,7 @@ def _create_job(song, force, matched, name=None, lite=False, no_stems=False):
                         and (JOBS / j["id"] / "out" / j.get("file", "")).is_file()):
                     if j.get("lite_code") == version and any(n.endswith("(lite).mpak") for n in j.get("files") or []):
                         return j, False
-                    add_lite(j, version)
+                    start_adding(j, 1, version)
                     return j, True
     job_id = f"{song}-{secrets.token_hex(3)}"
     (JOBS / job_id / "out").mkdir(parents=True)
@@ -375,7 +376,7 @@ _runners = []   # the runner processes this process started and that are still a
 
 
 def spawn_runner(command, job_id):
-    """Start a detached runner (`run`, `stems` or `lite`) for a job."""
+    """Start a detached runner (`run`, `stems`, `lite` or `add`) for a job."""
     proc = subprocess.Popen(
         [sys.executable, os.path.abspath(__file__), command, job_id],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -503,21 +504,15 @@ def requested_output():
 
 
 def skip_reasons(text):
-    """Why an `all` job left an output out, from its log: {level: reason}."""
-    why = {}
-    m = re.findall(r"stems skipped: ([^\n]*)", text)
-    if m:
-        why[5] = m[-1].strip()   # the latest: a retry adds a newer one
-    m = re.search(r"WARNING: (no backing video[^\n]*|backing audio download failed[^\n]*)", text)
-    if m:
-        why[4] = m.group(1).strip().rstrip(".")
-    m = re.search(r"WARNING: could not make the Guitar Pro file: ([^\n]*)", text)
-    if m:
-        why[2] = m.group(1).strip()
-    m = re.search(r"WARNING: could not make the (?:Level 1|lite) pack: ([^\n]*)", text)
-    if m:
-        why[1] = m.group(1).strip()
-    return why
+    """Why a job lacks an output, from its log: {level: reason}. The latest line wins: a later attempt adds newer ones."""
+    found = []   # (position, level, reason)
+    for level, pattern in ((5, r"stems skipped: ([^\n]*)"),
+                           (4, r"WARNING: (no backing video[^\n]*|backing audio download failed[^\n]*)"),
+                           (2, r"WARNING: could not make the Guitar Pro file: ([^\n]*)"),
+                           (1, r"WARNING: could not make the (?:Level 1|lite) pack: ([^\n]*)")):
+        found += [(m.start(), level, m.group(1)) for m in re.finditer(pattern, text)]
+    found += [(m.start(), int(m.group(1)), m.group(2)) for m in re.finditer(r"WARNING: could not make Level (\d): ([^\n]*)", text)]
+    return {level: reason.strip().rstrip(".") for _, level, reason in sorted(found)}
 
 
 def source_url(song):
@@ -550,7 +545,7 @@ def view(job, output=DEFAULT_OUTPUT):
     v = {
         "id": job["id"], "song": job["song"], "status": job["status"],
         "name": job.get("name") or info["name"],
-        "step": info["step"], "steps": LITE_STEPS if job.get("lite") or job.get("adding_lite") else STEPS,
+        "step": info["step"], "steps": LITE_STEPS if job.get("lite") or adding_level(job) == 1 else STEPS,
         "created": job["created"], "started": job.get("started"), "finished": job.get("finished"),
         "error": job.get("error"),
         # Run time (elapsed so far while running) and time spent waiting in the queue.
@@ -587,7 +582,8 @@ def view(job, output=DEFAULT_OUTPUT):
         v["outputs"] = []
         for level, what, _, marker in LEVELS:
             f = next((f for n, f in by_name.items() if n.endswith(marker)), None)
-            o = {"level": level, "title": f"Level {level}", "description": what, "available": bool(f)}
+            o = {"level": level, "title": f"Level {level}", "description": what, "available": bool(f),
+                 "can_make": can_make(job, level)}
             if f:
                 o.update(name=f["name"], file_url=f["file_url"])
             else:
@@ -631,26 +627,29 @@ def proxy_env(environ=None):
             "NO_PROXY": no_proxy, "no_proxy": no_proxy}
 
 
-def run(job_id):
-    job = read_job(job_id)
-    if not job:
-        return
-    d = JOBS / job_id
-    # The job (yt-dlp, ffmpeg, upstream code) has no use for the access token.
-    env = {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1", **proxy_env()}
-    lite = bool(job.get("lite"))   # downloads nothing from YouTube, so it does not wait its turn
+def child_env():
+    """The environment of a job's process. It (yt-dlp, ffmpeg, upstream code) has no use for the access token."""
+    return {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1", **proxy_env()}
+
+
+def run_download(job, args, cwd, header=None):
+    """Run mpak_job.py for a job's song in `cwd`, once it is this job's turn to download: the job is `running` from then on.
+    Returns (exit code, error, stopped). `header` is a line that starts this run's part of the log."""
+    d = JOBS / job["id"]
+    env = child_env()
+    lite = "--lite" in args   # downloads nothing from YouTube, so it does not wait its turn
     with open(DATA / "sync.lock", "a+") as lock:
         while not (lite or platform_compat.try_lock(lock)):  # queue behind any running sync
-            if stop_requested(job_id):
-                return finish_stopped(job)
+            if stop_requested(job["id"]):
+                return None, None, True
             time.sleep(0.5)
-        if stop_requested(job_id):
+        if stop_requested(job["id"]):
             if not lite:
                 platform_compat.unlock(lock)
-            return finish_stopped(job)
+            return None, None, True
         job.update(status="running", started=now())
         write_job(job)
-        error, stopped = None, False
+        rc, error, stopped = None, None, False
         # The child asks for the lock to be let go, by creating this file, once the downloads are done, so the minutes
         # spent in StemDeck do not hold up other jobs. It stops itself a little before the timeout so it can cancel its
         # StemDeck job.
@@ -663,20 +662,31 @@ def run(job_id):
                 platform_compat.unlock(lock)
                 held[0] = False
 
-        cmd = [PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"], *(["--lite"] if lite else []),
-               *(["--no-stems"] if job.get("no_stems") else [])]
+        cmd = [PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"], *args]
         env.update(GPSYNC_LOCK_RELEASE=str(release.resolve()), GPSYNC_DEADLINE=str(time.time() + MPAK_TIMEOUT - 30))
         with open(d / "log.txt", "ab", buffering=0) as log:
+            if header:
+                log.write(f"\n--- {header} ---\n".encode())
             try:
-                rc = run_child(cmd, d / "out", log, env, MPAK_TIMEOUT, on_tick=let_go,
-                               should_stop=lambda: stop_requested(job_id))
+                rc = run_child(cmd, cwd, log, env, MPAK_TIMEOUT, on_tick=let_go,
+                               should_stop=lambda: stop_requested(job["id"]))
             except Stopped:
-                rc, stopped = None, True
+                stopped = True
             except subprocess.TimeoutExpired:
-                rc, error = None, f"Timed out after {MPAK_TIMEOUT}s"
+                error = f"Timed out after {MPAK_TIMEOUT}s"
         release.unlink(missing_ok=True)
         if held[0]:
             platform_compat.unlock(lock)
+    return rc, error, stopped
+
+
+def run(job_id):
+    job = read_job(job_id)
+    if not job:
+        return
+    d = JOBS / job_id
+    args = [*(["--lite"] if job.get("lite") else []), *(["--no-stems"] if job.get("no_stems") else [])]
+    rc, error, stopped = run_download(job, args, d / "out")
     if stopped:
         return finish_stopped(job)
     text = read_log(job_id)
@@ -757,7 +767,7 @@ def output_files(out_dir):
 
 
 def run_stems(job_id):
-    """The detached runner for "Make stems": the separation and packing for a done job, from the audio it kept. It takes no
+    """The detached runner for stems from kept audio: the separation and packing for a done job, from the audio it kept. It takes no
     sync lock (nothing is downloaded). The job is done again whatever happens: its other outputs are still there, and a failed
     separation is a warning in the log, as in the first run."""
     job = read_job(job_id)
@@ -788,41 +798,49 @@ def run_stems(job_id):
     cancel_stemdeck_job(stemdeck_job)
 
 
-def add_lite(job, version):
-    """Start making the lite pack inside a done full job, so the song keeps its one listing. The caller holds _create_lock."""
+def adding_level(job):
+    """The level a done job is being given, or None."""
+    return job["adding"]["level"] if job.get("adding") else None
+
+
+def start_adding(job, level, version):
+    """Start making an output inside a done job, so the song keeps its one listing: Level 1 from the source alone, any other
+    by downloading the song again. The caller holds _create_lock."""
     (JOBS / job["id"] / STOP).unlink(missing_ok=True)
     # The job's own times are put back afterwards: they say how long the song took.
-    job.update(status="running", adding_lite={"started": job.get("started"), "finished": job.get("finished"), "code": version},
-               started=now(), finished=None)
+    job.update(status="running" if level == 1 else "queued", finished=None,
+               adding={"level": level, "started": job.get("started"), "finished": job.get("finished"), "code": version})
+    job["started"] = now() if level == 1 else None
     write_job(job)
-    spawn_runner("lite", job["id"])
+    spawn_runner("lite" if level == 1 else "add", job["id"])
 
 
-def end_adding_lite(job, made):
-    """Make a job that was getting a lite pack done again, with the files it now has."""
-    before = job.pop("adding_lite")
+def end_adding(job, made_lite=False):
+    """Make a job that was getting an output done again, with the files it now has."""
+    before = job.pop("adding")
     files = output_files(JOBS / job["id"] / "out")
     job.update(status="done", started=before["started"], finished=before["finished"], files=files,
                file=files[0] if files else job.get("file"), error=None)
-    if made:
+    if made_lite:
         job["lite_code"] = before["code"]
+    if has_output(job, 5):
+        job.pop("no_stems", None)
     write_job(job)
 
 
 def run_add_lite(job_id):
-    """The detached runner for add_lite. Like a lite job it downloads nothing from YouTube, so it takes no sync lock. The
-    job is done again whatever happens: its other outputs are still there."""
+    """The detached runner for a Level 1 pack added to a done job. Like a lite job it downloads nothing from YouTube, so it
+    takes no sync lock. The job is done again whatever happens: its other outputs are still there."""
     job = read_job(job_id)
     if not job:
         return
     d = JOBS / job_id
-    env = {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1", **proxy_env()}
     rc, error = None, None
     with open(d / "log.txt", "ab", buffering=0) as log:
         log.write(b"\n--- Making the Level 1 pack ---\n")
         try:
             rc = run_child([PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"], "--lite"],
-                           d / "out", log, env, MPAK_TIMEOUT, should_stop=lambda: stop_requested(job_id))
+                           d / "out", log, child_env(), MPAK_TIMEOUT, should_stop=lambda: stop_requested(job_id))
         except Stopped:
             error = "Stopped"
         except subprocess.TimeoutExpired:
@@ -831,12 +849,90 @@ def run_add_lite(job_id):
             lines = [l.strip() for l in read_log(job_id).splitlines() if l.strip()]
             log.write(f"WARNING: could not make the Level 1 pack: {error or lines[-1]}\n".encode())
     shutil.rmtree(d / "out" / "work-lite", ignore_errors=True)
-    end_adding_lite(job, rc == 0)
+    end_adding(job, rc == 0)
     (d / STOP).unlink(missing_ok=True)
 
 
+ADD_DIR = "work-add"   # in a job's out/: where the run that adds outputs works, apart from the files already made
+
+
+def run_add(job_id):
+    """The detached runner for Levels 2 to 5 added to a done job: a whole run for the song in a folder of its own, from which
+    every output the job lacks is taken. Stems are separated only when Level 5 was asked for. The job is done again
+    whatever happens: the files it had are not touched."""
+    job = read_job(job_id)
+    if not (job and job.get("adding")):
+        return
+    d = JOBS / job_id
+    out, temp, level = d / "out", d / "out" / ADD_DIR, adding_level(job)
+    shutil.rmtree(temp, ignore_errors=True)
+    temp.mkdir(parents=True)
+    start = len(read_log(job_id))
+    rc, error, stopped = run_download(job, [] if level == 5 else ["--no-stems"], temp, header=f"Making Level {level}")
+    stemdeck_job = take_stemdeck_job(temp) if stopped or rc != 0 else None
+    made = set()
+    if rc == 0 and not stopped:
+        names = output_files(temp)
+        for lvl, _, _, marker in LEVELS:
+            name = next((n for n in names if n.endswith(marker)), None)
+            if name and not has_output(job, lvl):
+                os.replace(temp / name, out / name)
+                made.add(lvl)
+        # The audio this run kept for the stems, for a job that still has none.
+        if (temp / "work" / "resume.json").is_file() and not (has_output(job, 5) or 5 in made):
+            shutil.rmtree(out / "work", ignore_errors=True)
+            os.replace(temp / "work", out / "work")
+        elif 5 in made:
+            shutil.rmtree(out / "work", ignore_errors=True)
+    if level not in made:
+        text = read_log(job_id)[start:]
+        if stopped:
+            why = "Stopped"
+        elif rc != 0:
+            lines = [l.strip() for l in text.splitlines() if l.strip()]
+            why = error or (lines[-1] if lines else f"exit code {rc}")
+        else:   # the run may have said why itself
+            why = None if level in skip_reasons(text) else "the run did not produce it"
+        if why:
+            with open(d / "log.txt", "ab") as log:
+                log.write(f"WARNING: could not make Level {level}: {why}\n".encode())
+    shutil.rmtree(temp, ignore_errors=True)
+    end_adding(job, 1 in made)
+    (d / STOP).unlink(missing_ok=True)
+    cancel_stemdeck_job(stemdeck_job)
+
+
+def has_output(job, level):
+    marker = next(marker for lvl, _, _, marker in LEVELS if lvl == level)
+    return any(n.endswith(marker) for n in job.get("files") or [job.get("file", "")])
+
+
+def can_make(job, level):
+    """A done job that lacks this output and can be given it. A Level 1 download is not added to: its page starts a full
+    download instead."""
+    if job["status"] != "done" or job.get("lite") or job.get("purged") or has_output(job, level):
+        return False
+    return level != 5 or bool(stemdeck_module.configured_url())
+
+
+def make_output(job_id, level):
+    """Start making a missing output of a done job. Returns an error message, or None when it started."""
+    if level == 5 and retry_stems(job_id) is None:   # the audio is still kept: nothing to download
+        return None
+    with _create_lock:   # two clicks start one run
+        job = read_job(job_id)
+        if not job:
+            return "No such job"
+        if job["status"] != "done":
+            return f"Job is {job['status']}"
+        if not can_make(job, level):
+            return f"Level {level} cannot be made for this job"
+        start_adding(job, level, code_version())
+    return None
+
+
 def kept_for_retry(out, job):
-    """The files a done job had before "Make stems": its outputs and the audio and tab in work/."""
+    """The files a done job had before the stems were started: its outputs and the audio and tab in work/."""
     keep = {out / n for n in job.get("files") or [job.get("file")] if n}
     resume = out / "work" / "resume.json"
     try:
@@ -848,11 +944,10 @@ def kept_for_retry(out, job):
 
 
 def can_retry_stems(job):
-    """A done job whose separation failed but whose audio is still kept, with StemDeck turned on."""
-    if job["status"] != "done" or job.get("lite") or job.get("purged") or not stemdeck_module.configured_url():
+    """A done job without stems whose audio is still kept, with StemDeck turned on."""
+    if not can_make(job, 5):
         return False
-    out = JOBS / job["id"] / "out"
-    return (out / "work" / "resume.json").is_file() and not any("(stems).mpak" in n for n in job.get("files") or [])
+    return (JOBS / job["id"] / "out" / "work" / "resume.json").is_file()
 
 
 def retry_stems(job_id):
@@ -873,8 +968,9 @@ def retry_stems(job_id):
 
 def recover():
     for j in all_jobs():
-        if j.get("adding_lite"):
-            end_adding_lite(j, False)
+        if j.get("adding"):
+            shutil.rmtree(JOBS / j["id"] / "out" / ADD_DIR, ignore_errors=True)
+            end_adding(j)
         elif j["status"] in ("queued", "running"):
             j.update(status="failed", error="Interrupted by a service restart", finished=now())
             write_job(j)
@@ -981,6 +1077,16 @@ def api_retry_stems():
     if err:
         return api_error(404 if err == "No such job" else 409, err)
     emit(view(read_job(param("id"))), 202, headers=api_headers())
+
+
+def api_make():
+    value = param("output")
+    if value not in OUTPUTS:
+        return api_error(400, "output must be stems, backing, band, gp or lite.")
+    err = make_output(param("id"), OUTPUTS[value][0])
+    if err:
+        return api_error(404 if err == "No such job" else 409, err)
+    emit(view(read_job(param("id")), value), 202, headers=api_headers())
 
 
 def api_file():
@@ -1552,9 +1658,10 @@ def start():
     emit("", 303, "text/plain", [f"Location: /job?id={job['id']}"])
 
 
-def retry_stems_page():
-    """The "Make stems" button of the Level 5 output: separate and pack on the same job."""
-    err = retry_stems(param("id"))
+def make_page():
+    """The "Make" button of a missing output: make it on the same job."""
+    level = param("level")
+    err = make_output(param("id"), int(level)) if level in ("1", "2", "3", "4", "5") else "No such level"
     if err and err != "No such job":
         return page("Tab Sync Service", f'<p class="err">{esc(err)}</p><p><a href="/">Back</a></p>', status=409)
     emit("", 303, "text/plain", [f"Location: /job?id={param('id')}"])
@@ -1590,7 +1697,7 @@ def delete_button(job_id, hidden=False):
 
 def stop_button(job):
     retrying = (JOBS / job["id"] / "out" / "work" / "resume.json").is_file() and job.get("files")
-    ask = ("Stop making the Level 1 pack?" if job.get("adding_lite") else
+    ask = (f"Stop making Level {adding_level(job)}?" if job.get("adding") else
            "Stop making the stems?" if retrying else "Stop this job and delete the files it made?")
     return (f'<form method="post" action="/stop" style="margin:0" onsubmit="return confirm(&quot;{ask}&quot;)">'
             f'<input type="hidden" name="id" value="{esc(job["id"])}"><button class="btn alt small">Stop</button></form>')
@@ -1606,10 +1713,17 @@ def retry_button(job):
             '<button class="btn small" title="Start this song again as a new job">Retry</button></form>')
 
 
-def again_button(job, label, title, lite=False):
+def again_button(job, label, title):
     """A button that starts a download of this job's song, as the front page does."""
     return (f'<form method="post" action="/get" style="margin:0"><input type="hidden" name="song" value="{esc(job["song"])}">'
-            f'<button class="btn alt" title="{esc(title)}"{" name=lite value=1" if lite else ""}>{esc(label)}</button></form>')
+            f'<button class="btn alt" title="{esc(title)}">{esc(label)}</button></form>')
+
+
+def make_button(job, level):
+    title = "Separate the stems and pack them" if level == 5 else f"Make Level {level} and add it to this job"
+    return (f'<form method="post" action="/make" style="margin:0"><input type="hidden" name="id" value="{esc(job["id"])}">'
+            f'<input type="hidden" name="level" value="{level}">'
+            f'<button class="btn alt" title="{title}" aria-label="Make Level {level}">Make</button></form>')
 
 
 def file_size(job_id, name):
@@ -1670,15 +1784,12 @@ def job_page():
                     info += f'<p class="meta">{esc(o["reason"][:1].upper() + o["reason"][1:])}</p>'
                 if v.get("lite"):
                     action = again_button(job, "Download", "Start the full download, which makes Levels 2 to 5")
-                elif o["level"] == 1:   # a job from before there were lite packs
-                    action = again_button(job, "Make Level 1", "Make the Level 1 pack as a new job", lite=True)
-                elif o["level"] == 5 and v.get("can_retry_stems"):
-                    action = (f'<form method="post" action="/retry-stems" style="margin:0"><input type="hidden" name="id" value="{esc(job["id"])}">'
-                              '<button class="btn alt" title="Separate the stems and pack them">Make stems</button></form>')
+                elif o["can_make"]:
+                    action = make_button(job, o["level"])
                 else:
                     action = '<button type="button" class="btn alt" disabled>Not made</button>'
             if o["level"] == 5 and not o["available"] and DESKTOP and stemdeck_manager.enabled() and not stemdeck_version():
-                info += '<p class="meta"><a href="/">Set up or open StemDeck</a>, then press Make stems here.</p>'
+                info += '<p class="meta"><a href="/">Set up or open StemDeck</a>, then press Make here.</p>'
             rows.append(f'<div class="file level-{o["level"]}">{info}</div>{action}</div>')
         parts.append('<h2>Files</h2><div class="files">' + "".join(rows) + "</div>")
     lite = early_lite(job)
@@ -1730,7 +1841,7 @@ setTimeout(poll,3000)})();</script>"""
 
 
 COMMANDS = {
-    "index": index, "start": start, "job": job_page, "stop": stop_page, "delete": delete_page, "retry-stems": retry_stems_page, "delete-all": delete_all_page, "stemdeck": stemdeck_page, "api-delete": api_delete, "api-stop": api_stop, "api-retry-stems": api_retry_stems,
+    "index": index, "start": start, "job": job_page, "stop": stop_page, "delete": delete_page, "make": make_page, "delete-all": delete_all_page, "stemdeck": stemdeck_page, "api-delete": api_delete, "api-stop": api_stop, "api-retry-stems": api_retry_stems, "api-make": api_make,
     "api-create": api_create, "api-list": api_list, "api-job": api_job, "api-file": api_file, "api-search": api_search,
     "health": health, "openapi": openapi, "opensearch": opensearch,
 }
@@ -1757,9 +1868,9 @@ def dispatch(command, params, headers):
 
 if __name__ == "__main__":
     JOBS.mkdir(parents=True, exist_ok=True)
-    if len(sys.argv) == 3 and sys.argv[1] in ("run", "stems", "lite"):
-        {"run": run, "stems": run_stems, "lite": run_add_lite}[sys.argv[1]](sys.argv[2])
+    if len(sys.argv) == 3 and sys.argv[1] in ("run", "stems", "lite", "add"):
+        {"run": run, "stems": run_stems, "lite": run_add_lite, "add": run_add}[sys.argv[1]](sys.argv[2])
     elif len(sys.argv) == 2 and sys.argv[1] in ("recover", "sweep"):
         {"recover": recover, "sweep": sweep}[sys.argv[1]]()
     else:
-        sys.exit(f"usage: {sys.argv[0]} recover | sweep | run <job-id> | stems <job-id> | lite <job-id>   (the server is server.py)")
+        sys.exit(f"usage: {sys.argv[0]} recover | sweep | run <job-id> | stems <job-id> | lite <job-id> | add <job-id>   (the server is server.py)")
