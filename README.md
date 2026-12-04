@@ -44,14 +44,17 @@ log is `server.log` in `~/Library/Application Support/net.zathu.tabsync/` or `%L
 
 ### Building it
 
-Needs Python 3.12 or newer, Node 22 and Rust. Run the script for the system you are on; neither cross-compiles.
+Run the script for the system you are on; neither cross-compiles. Each one first installs whatever it needs and does not
+find: Python 3.12 or newer, Node 22 and Rust, with [Homebrew](https://brew.sh) on a Mac (plus nasm on Intel) and with
+winget on Windows (plus the Visual Studio C++ build tools). On a Mac without the Xcode command line tools, the script opens
+their installer; run it again afterwards.
 
 ```sh
 scripts/build-macos.sh     # on a Mac: a .dmg for its architecture
 scripts/build-windows.sh   # on x64 Windows, in Git Bash: an NSIS installer
 ```
 
-The installer is under `desktop/src-tauri/target/release/bundle/`. Both accept `--version X.Y.Z`. Each one installs the
+The installer is under `desktop/src-tauri/target/release/bundle/`. Both accept `--version X.Y.Z`. Each one then installs the
 Node packages, assembles the bundled runtime (`desktop/fetch_runtime.py` downloads Python, Deno and the downloader, and
 builds ffmpeg on macOS), checks it (`desktop/smoke.py`) and builds the installer (`desktop/build.py`).
 
