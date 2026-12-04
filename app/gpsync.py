@@ -759,8 +759,7 @@ def opensearch():
 def health():
     if not authorized("health"):  # liveness stays open for the container healthcheck, but says nothing else
         return emit({"ok": True}, headers=api_headers())
-    release = (UPSTREAM / ".release").read_text().strip() if (UPSTREAM / ".release").exists() else None
-    emit({"ok": True, "release": release, "stems": bool(stemdeck_module.configured_url())}, headers=api_headers())
+    emit({"ok": True, "release": upstream_release(), "stems": bool(stemdeck_module.configured_url())}, headers=api_headers())
 
 
 # --------------------------------------------------------------------------- #
@@ -771,7 +770,13 @@ GH_LINK = ('<a class="gh" href="https://github.com/cgarst/guitar-tab-sync-servic
            '<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>')
 
 CSS = """
-.gh{display:block;width:fit-content;margin:32px auto 0;color:var(--mute);opacity:.6}.gh:hover{opacity:1;color:var(--fg)}
+.foot{display:flex;justify-content:center;align-items:center;gap:14px;margin:32px 0 0}
+.gh{display:flex;color:var(--mute);opacity:.6}.gh:hover{opacity:1;color:var(--fg)}
+button.linkish{min-height:32px;padding:4px;font-size:.875rem;font-weight:400;color:var(--mute);background:none;border:0;text-decoration:underline;text-underline-offset:2px}
+button.linkish:hover{color:var(--fg);background:none}
+dialog{width:min(520px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:20px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:var(--r-lg)}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+dialog h2{margin:0;font-size:1.125rem;color:var(--fg)}dialog .files{margin:16px 0}dialog form{justify-content:flex-end;margin:0}
 :root{--bg:#f4f4f4;--surface:#fff;--fg:#2b2b2b;--mute:#5c5c5c;--line:#dcdcdc;--hover:#ebebeb;
 --accent:#ad4b14;--accent-hover:#94400f;--on-accent:#fff;--focus:#ad4b14;--link:#ad4b14;
 --ok:#2f8a55;--err:#b04a3f;--run:#3b78c4;--wait:#707070;
@@ -975,11 +980,45 @@ def majestictab_section():
             f'<button type="button" class="btn alt" data-copy="{esc(address)}">Copy</button></div></div>')
 
 
-def page(title, body, refresh=0, status=200):
+def upstream_release():
+    marker = UPSTREAM / ".release"
+    return marker.read_text().strip() if marker.exists() else None
+
+
+def open_source_dialog(stemdeck=None):
+    """The footer's "Open source" modal: what this service is built on. `stemdeck` is its version, when the page asked for it."""
+    components = [  # (name, version, address, license and role)
+        ("Tab Sync Service", None, "https://github.com/cgarst/guitar-tab-sync-service", "This web UI and REST API."),
+        ("guitar-pro-youtube-sync", upstream_release() or "unknown", "https://github.com/teaqu/guitar-pro-youtube-sync",
+         "MIT. Syncs the tab with YouTube audio."),
+        ("StemDeck", stemdeck, "https://github.com/stemdeckapp/stemdeck", "AGPL-3.0. A separate app that splits the stems."),
+        ("yt-dlp", None, "https://github.com/yt-dlp/yt-dlp", "Unlicense. Downloads the audio."),
+        ("FFmpeg", None, "https://ffmpeg.org", ("LGPL" if DESKTOP else "GPL") + ". Converts the audio."),
+        ("Deno", None, "https://github.com/denoland/deno", "MIT. Runs JavaScript for the downloader."),
+        ("Python", None, "https://www.python.org", "PSF License. Runs the service."),
+    ]
+    if DESKTOP:
+        components.append(("Tauri", None, "https://github.com/tauri-apps/tauri", "MIT or Apache-2.0. The desktop app shell."))
+    rows = "".join(
+        f'<div class="file"><div class="info"><h3><a href="{url}" target="_blank" rel="noopener">{name}</a>'
+        + (f'<span class="kind">{esc(version)}</span>' if version else "")
+        + f'</h3><p class="meta">{note}</p></div></div>' for name, version, url, note in components)
+    return ('<dialog id="oss" aria-labelledby="oss-title"><h2 id="oss-title">Open source</h2>'
+            f'<div class="files">{rows}</div><form method="dialog"><button class="btn alt small">Close</button></form></dialog>')
+
+
+# Opens the "Open source" modal; a click on the backdrop closes it (Escape and the Close button work by themselves).
+OSS_JS = """<script>(function(){var d=document.getElementById('oss');
+document.getElementById('oss-open').onclick=function(){d.showModal()};
+d.addEventListener('click',function(e){if(e.target!==d)return;var r=d.getBoundingClientRect();
+if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()})})()</script>"""
+
+
+def page(title, body, refresh=0, status=200, stemdeck=None):
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     emit(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>{meta}
-{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer>{GH_LINK}</footer></main>{THEME_JS}{DESKTOP_JS if DESKTOP else ""}</body></html>""",
+{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot"><button type="button" class="linkish" id="oss-open" aria-haspopup="dialog">Open source</button>{GH_LINK}</footer>{open_source_dialog(stemdeck)}</main>{THEME_JS}{OSS_JS}{DESKTOP_JS if DESKTOP else ""}</body></html>""",
          status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
 
 
@@ -988,7 +1027,7 @@ def pill(status):
 
 
 def stemdeck_version():
-    """StemDeck's version for the page footer, or None when it is not configured or does not answer."""
+    """StemDeck's version for the main page, or None when it is not configured or does not answer."""
     url = stemdeck_module.configured_url()
     if not url:
         return None
@@ -999,7 +1038,6 @@ def stemdeck_version():
 
 
 def index():
-    release = (UPSTREAM / ".release").read_text().strip() if (UPSTREAM / ".release").exists() else "unknown"
     rows = "".join(
         f'<li><span><a href="/job?id={esc(j["id"])}">{esc(view(j)["name"] or "Song " + j["song"])}</a>'
         f'</span>'
@@ -1017,7 +1055,6 @@ def index():
                  if can_edit else "")
               + "</div>" + delete_all + ('<ul class="group">' + rows + "</ul>" if rows else '<p class="sub">Nothing yet.</p>'))
     sd = stemdeck_version()
-    versions = f"guitar-pro-youtube-sync {esc(release)}" + (f" &middot; StemDeck {esc(sd)}" if sd else "")
     # The form makes everything that applies. Say so when stems are not possible, rather than hiding it.
     stems_note = ("" if sd else '<p class="warn">Stems are unavailable: StemDeck is '
                   + ("not answering" if stemdeck_module.configured_url() else "turned off" if STEMS_OFF else "not configured") + ".</p>")
@@ -1027,11 +1064,10 @@ def index():
     extra = majestictab_section() if DESKTOP else ""
     page("Tab Sync Service", f"""
 <h1>Tab Sync Service</h1><p class="sub">Tab, full band and backing audio, and stems.</p>
-<p class="meta">{versions}</p>
 {stems_note}<form method="post" action="/get">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
 <button>Download</button></form>
-{card}{recent}{extra}""" + (STEMDECK_POLL_JS if DESKTOP and stemdeck_manager.enabled() else ""))
+{card}{recent}{extra}""" + (STEMDECK_POLL_JS if DESKTOP and stemdeck_manager.enabled() else ""), stemdeck=sd)
 
 
 def results_page(query):
