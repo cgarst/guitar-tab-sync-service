@@ -28,6 +28,7 @@ class MainActivity : Activity() {
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
+        web.addJavascriptInterface(UpdateBridge(), "TabSyncUpdates")
         web.webChromeClient = WebChromeClient()   // so that the page's confirm() dialogs show
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {

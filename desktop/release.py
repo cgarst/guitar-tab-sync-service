@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""What publishing a desktop release needs, for .github/workflows/alpha.yml. Stdlib only.
+"""What publishing a release of the desktop and Android apps needs, for .github/workflows/alpha.yml. Stdlib only.
 
     release.py version --channel alpha|beta|stable --run N     print the version to build, or refuse
-    release.py manifest --channel C --version V --repo OWNER/NAME --files DIR --out DIR
+    release.py manifest --channel C --version V --run N --repo OWNER/NAME --files DIR --out DIR
                                                               gather the build's files in --out and write C.json beside it
     release.py retire C.json                                  mark a downloaded manifest's channel as stopped
 
@@ -11,6 +11,7 @@ one is X.Y.Z. Installed apps only move to higher versions, so a build must be hi
 stable one, already offers: after a beta or a stable release of X.Y.Z, raise the base version before the next alpha.
 """
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -27,6 +28,7 @@ PLATFORMS = (  # (updater platform, how its package's name ends)
     ("darwin-aarch64", "_aarch64.app.tar.gz"),
     ("windows-x86_64", "-setup.exe"),
 )
+ANDROID_ENDING = "_android-arm64.apk"
 
 
 def order(version):
@@ -62,7 +64,7 @@ def published_versions(base_url=MANIFESTS):
     return found
 
 
-def write_manifest(channel, version, repo, files, out):
+def write_manifest(channel, version, run, repo, files, out):
     """Copy the build's files into `out`, named as GitHub will serve them, and write the channel's manifest next to it."""
     out.mkdir(parents=True)
     for f in sorted(files.rglob("*")):
@@ -71,15 +73,23 @@ def write_manifest(channel, version, repo, files, out):
             if dest.exists():
                 raise ValueError(f"two files are called {dest.name}")
             shutil.copy(f, dest)
+    def url(package):
+        return f"https://github.com/{repo}/releases/download/v{version}/{package.name}"
+
     platforms = {}
     for platform, ending in PLATFORMS:
         packages = [f for f in out.iterdir() if f.name.endswith(ending)]
         if len(packages) != 1 or not Path(f"{packages[0]}.sig").is_file():
             raise ValueError(f"expected one signed package for {platform}, found {[f.name for f in packages]}")
-        platforms[platform] = {"url": f"https://github.com/{repo}/releases/download/v{version}/{packages[0].name}",
-                               "signature": Path(f"{packages[0]}.sig").read_text().strip()}
+        platforms[platform] = {"url": url(packages[0]), "signature": Path(f"{packages[0]}.sig").read_text().strip()}
+    apks = [f for f in out.iterdir() if f.name.endswith(ANDROID_ENDING)]
+    if len(apks) != 1:
+        raise ValueError(f"expected one Android package, found {[f.name for f in apks]}")
+    # Beside "platforms", which the desktop updater insists are all signed its way. Android checks the APK's own signature;
+    # the version code is the one the APK was built with (the run number).
+    android = {"url": url(apks[0]), "sha256": hashlib.sha256(apks[0].read_bytes()).hexdigest(), "version_code": run}
     manifest = {"version": version, "pub_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "notes": "",
-                "retired": False, "platforms": platforms}
+                "retired": False, "platforms": platforms, "android": android}
     path = out.parent / f"{channel}.json"
     path.write_text(json.dumps(manifest, indent=2) + "\n")
     return path
@@ -94,6 +104,7 @@ def main():
     m = sub.add_parser("manifest")
     m.add_argument("--channel", choices=CHANNELS, required=True)
     m.add_argument("--version", required=True)
+    m.add_argument("--run", type=int, required=True)
     m.add_argument("--repo", required=True)
     m.add_argument("--files", type=Path, required=True)
     m.add_argument("--out", type=Path, required=True)
@@ -104,7 +115,7 @@ def main():
             base = json.loads((HERE / "src-tauri" / "tauri.conf.json").read_text())["version"]
             print(new_version(base, args.channel, args.run, published_versions()))
         elif args.command == "manifest":
-            print(write_manifest(args.channel, args.version, args.repo, args.files, args.out))
+            print(write_manifest(args.channel, args.version, args.run, args.repo, args.files, args.out))
         else:
             data = json.loads(args.manifest.read_text())
             data["retired"] = True

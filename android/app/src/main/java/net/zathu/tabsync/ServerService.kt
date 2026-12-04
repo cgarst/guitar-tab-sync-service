@@ -94,7 +94,8 @@ class ServerService : Service() {
             serving = true
             thread {
                 try {
-                    Py.boot(context, token(context)).callAttr("serve", Host(context))
+                    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+                    Py.boot(context, token(context)).callAttr("serve", Host(context), info.versionName, info.longVersionCode)
                 } catch (e: Throwable) {
                     Log.e(TAG, "the server stopped", e)
                 }
@@ -114,6 +115,8 @@ class Host(private val context: Context) {
             Log.w(TAG, "cannot tell the service", e)
         }
     }
+
+    fun install(path: String) = installPackage(context, path)
 
     /** Run one runner in a new job process, and return when that process has ended. */
     fun run(command: String, job: String) {

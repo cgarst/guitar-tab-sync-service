@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Offline tests for desktop/release.py: python3 tests/test_release.py"""
-import json, sys, tempfile, unittest
+import hashlib, json, sys, tempfile, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "desktop"))
 import release
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+import android_update
 
 
 class Versions(unittest.TestCase):
@@ -35,9 +37,10 @@ class Manifest(unittest.TestCase):
                 path = self.tmp / "files" / (name + suffix)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(f"{name}{suffix}\n")
+        (self.tmp / "files" / "Tab.Sync_0.1.0_android-arm64.apk").write_bytes(b"apk")
 
     def write(self):
-        return release.write_manifest("stable", "0.1.0", "o/r", self.tmp / "files", self.tmp / "out")
+        return release.write_manifest("stable", "0.1.0", 12, "o/r", self.tmp / "files", self.tmp / "out")
 
     def test_every_platform_points_at_its_package(self):
         data = json.loads(self.write().read_text())
@@ -47,6 +50,17 @@ class Manifest(unittest.TestCase):
             "signature": "macos/Tab Sync_0.1.0_aarch64.app.tar.gz.sig"})
         self.assertEqual(sorted(data["platforms"]), ["darwin-aarch64", "windows-x86_64"])
         self.assertTrue((self.tmp / "out" / "Tab.Sync_0.1.0_x64-setup.exe").is_file())
+        self.assertEqual(data["android"], {
+            "url": "https://github.com/o/r/releases/download/v0.1.0/Tab.Sync_0.1.0_android-arm64.apk",
+            "sha256": hashlib.sha256(b"apk").hexdigest(), "version_code": 12})
+        found = android_update.parse_manifest(data)   # and the Android app reads it back
+        self.assertEqual((found["version"], found["code"], found["retired"]), ("0.1.0", 12, False))
+        self.assertIsNotNone(found["published"])
+
+    def test_a_missing_apk_stops_the_release(self):
+        (self.tmp / "files" / "Tab.Sync_0.1.0_android-arm64.apk").unlink()
+        with self.assertRaises(ValueError):
+            self.write()
 
     def test_a_missing_signature_stops_the_release(self):
         (self.tmp / "files" / "nsis" / "Tab Sync_0.1.0_x64-setup.exe.sig").unlink()

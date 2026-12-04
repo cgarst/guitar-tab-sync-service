@@ -1412,7 +1412,7 @@ if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(i.v
 
 
 def updates_dialog():
-    """Desktop only: the footer's "Updates" modal. The app itself does the updating; UPDATES_JS asks it."""
+    """Desktop and Android apps only: the footer's "Updates" modal. The app does the updating; UPDATES_JS asks it."""
     options = "".join(f'<option value="{value}">{label}</option>' for value, label in (
         ("stable", "Stable"), ("beta", "Beta, and newer stable releases"), ("alpha", "Alpha, and newer beta or stable releases")))
     return ('<dialog id="updates" aria-labelledby="updates-title"><h2 id="updates-title">Updates</h2>'
@@ -1427,9 +1427,11 @@ def updates_dialog():
             '<form method="dialog"><button class="btn alt small">Close</button></form></dialog>')
 
 
-# Shows what the app's updater says (desktop/src-tauri/src/updates.rs). The footer link appears only inside the app, and
-# says when there is an update.
-UPDATES_JS = r"""<script>(function(){var t=window.__TAURI__;if(!t)return;
+# Shows what the app's updater says (desktop/src-tauri/src/updates.rs, or android_update.py through the Android app's
+# TabSyncUpdates). The footer link appears only inside an app, and says when there is an update.
+UPDATES_JS = r"""<script>(function(){var t=window.__TAURI__,a=window.TabSyncUpdates;
+if(!t&&a)t={core:{invoke:function(n,v){return new Promise(function(ok,no){var r=JSON.parse(a.invoke(n,JSON.stringify(v||{})));
+if(r.failure)no(r.failure);else ok(r)})}}};if(!t)return;
 function el(i){return document.getElementById(i)}
 var link=document.querySelector('[data-dialog=updates]'),box=el('updates'),install=el('up-install'),other=el('up-switch'),
 check=el('up-check'),channel=el('up-channel'),auto=el('up-auto'),last=null,timer;
@@ -1437,7 +1439,8 @@ function cap(s){return s.charAt(0).toUpperCase()+s.slice(1)}
 function show(s){last=s;link.hidden=false;var idle=s.phase==='idle',u=s.update,w=s.switch_to,text,notes='';
 if(s.phase==='checking')text='Checking for updates…';
 else if(s.phase==='downloading')text='Downloading'+(s.percent==null?'…':' '+s.percent+'%');
-else if(s.phase==='installing')text='Installing. The app restarts when it is done.';
+else if(s.phase==='installing')text=a?'Installing…':'Installing. The app restarts when it is done.';
+else if(s.note)text=s.note;
 else if(u){text='Version '+u.version+' is available.';notes=u.notes;
 if(s.busy)text+=' Installing now stops what is still running.'}
 else if(w){text='The '+s.channel+' channel has had no new release in a while. '+cap(w.channel)+' version '+w.version+' is available.';notes=w.notes}
@@ -1448,7 +1451,7 @@ else if(s.latest!==s.version)text='You have a newer version than the latest '+s.
 else text='You are up to date.';
 el('up-state').textContent=text;el('up-version').textContent='Installed: '+s.version;el('up-notes').textContent=notes;
 el('up-error').textContent=s.error||'';
-install.hidden=!u||!idle;install.textContent=s.busy?'Install anyway':'Install and restart';
+install.hidden=!u||!idle;install.textContent=s.busy?'Install anyway':a?'Install':'Install and restart';
 other.hidden=!w||!!u||!idle;if(w)other.textContent='Switch to '+cap(w.channel);
 check.disabled=channel.disabled=auto.disabled=!idle;
 if(document.activeElement!==channel)channel.value=s.channel;auto.checked=s.automatic;
@@ -1565,11 +1568,13 @@ def footer_link(dialog, label):
 
 def page(title, body, refresh=0, status=200):
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
-    def app_link(dialog, label):   # shown by its script, which only runs inside the app
-        return footer_link(dialog, label).replace("<button", "<button hidden", 1) if DESKTOP else ""
+    updates = DESKTOP or on_android.ENABLED
+
+    def app_link(dialog, label, also=False):   # shown by its script, which only runs inside an app
+        return footer_link(dialog, label).replace("<button", "<button hidden", 1) if DESKTOP or also else ""
     emit(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>{meta}
-{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{app_link("settings", "Settings")}{footer_link("urls", "Integrations")}{app_link("updates", "Updates")}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{settings_dialog() + updates_dialog() if DESKTOP else ""}{open_source_dialog()}</main>{THEME_JS}{DIALOG_JS}{MENU_JS}{DESKTOP_JS + SETTINGS_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
+{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{app_link("settings", "Settings")}{footer_link("urls", "Integrations")}{app_link("updates", "Updates", on_android.ENABLED)}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{settings_dialog() if DESKTOP else ""}{updates_dialog() if updates else ""}{open_source_dialog()}</main>{THEME_JS}{DIALOG_JS}{MENU_JS}{DESKTOP_JS + SETTINGS_JS if DESKTOP else ""}{UPDATES_JS if updates else ""}</body></html>""",
          status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
 
 

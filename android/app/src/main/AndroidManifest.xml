@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- For installing the app's own updates. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
@@ -22,5 +24,6 @@
             android:foregroundServiceType="mediaProcessing|dataSync" />
         <!-- One job at a time, in a process that ends with it. -->
         <service android:name=".JobService" android:exported="false" android:process=":job" />
+        <receiver android:name=".InstallReceiver" android:exported="false" />
     </application>
 </manifest>

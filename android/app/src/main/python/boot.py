@@ -39,14 +39,16 @@ def setup(files, cache, native, runtime_zip, stamp, port, token, emulator):
     sys.path.insert(0, str(RUNTIME / "app"))
 
 
-def serve(host):
-    """Serve until the process ends."""
+def serve(host, version, code):
+    """Serve until the process ends. `version` and `code` are the installed app's."""
     for old in RUNTIME.parent.iterdir():
         if old != RUNTIME:
             shutil.rmtree(old, ignore_errors=True)
+    import android_update
     import on_android
     import server
     on_android.start(host)
+    android_update.start(host, version, code)
     server.main()
 
 

@@ -247,7 +247,7 @@ jobs:
           path: files
           merge-multiple: true
       - name: Write the channel's manifest
-        run: python3 desktop/release.py manifest --channel "$CHANNEL" --version "$VERSION" --repo "$GH_REPO" --files files --out publish/assets
+        run: python3 desktop/release.py manifest --channel "$CHANNEL" --version "$VERSION" --run "$GITHUB_RUN_NUMBER" --repo "$GH_REPO" --files files --out publish/assets
       - name: Publish the release
         run: |
           {
@@ -260,7 +260,7 @@ jobs:
               echo "- macOS (Apple Silicon, 13.4 or newer): open the \`.dmg\`, drag the app to Applications, then run \`xattr -dr com.apple.quarantine \"/Applications/Tab Sync.app\"\` (this build is not notarized)."
             fi
             echo "- Android (10 or newer, arm64, 8 GB of memory or more): install the \`.apk\`."
-            echo "- An installed desktop app updates itself from the Updates link at the foot of its pages."
+            echo "- An installed app updates itself from the Updates link at the foot of its pages."
           } > notes.md
           if [ "$CHANNEL" = stable ]; then kind=--latest; else kind="--prerelease --latest=false"; fi
           # A draft first, so a release is only seen once it has all its files.
