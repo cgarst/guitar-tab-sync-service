@@ -1,5 +1,5 @@
-//! The updater. Each channel has a manifest in the repository's `updates` release; `channels.rs` picks among them. The
-//! app checks at start and every few hours, and installs only when asked. The web pages (and the loading page, if the
+//! The updater. Each channel has a manifest in the repository's `update-manifests` branch; `channels.rs` picks among
+//! them. The app checks at start and every few hours, and installs only when asked. The web pages (and the loading page, if the
 //! server cannot start) drive it through the four commands at the foot of this file.
 
 use std::{
@@ -18,7 +18,7 @@ use crate::channels::{self, Answer, Channel, Release};
 /// Where the manifests are, as `<channel>.json`. A test build can point elsewhere when it is compiled.
 const MANIFESTS: &str = match option_env!("TABSYNC_UPDATE_BASE") {
     Some(base) => base,
-    None => "https://github.com/cgarst/guitar-tab-sync-service/releases/download/updates",
+    None => "https://raw.githubusercontent.com/cgarst/guitar-tab-sync-service/update-manifests",
 };
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 const COMMANDS: [&str; 4] = ["update_status", "update_settings", "update_check", "update_install"];

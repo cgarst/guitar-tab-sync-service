@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHANNELS = ("alpha", "beta", "stable")   # in order of stability
-MANIFESTS = "https://github.com/cgarst/guitar-tab-sync-service/releases/download/updates"
+MANIFESTS = "https://raw.githubusercontent.com/cgarst/guitar-tab-sync-service/update-manifests"
 PLATFORMS = (  # (updater platform, how its package's name ends)
     ("darwin-aarch64", "_aarch64.app.tar.gz"),
     ("darwin-x86_64", "_x64.app.tar.gz"),

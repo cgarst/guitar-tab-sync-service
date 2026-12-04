@@ -1,10 +1,11 @@
 # Builds the desktop app for Windows and macOS and publishes it to an update channel. A push to main makes an alpha; beta
-# and stable are made by running the workflow by hand. Each build is a release of its own (v<version>), and the permanent
-# "updates" release holds <channel>.json, which installed apps read. See desktop/release.py for how versions are numbered.
+# and stable are made by running the workflow by hand. Each build is a release of its own (v<version>), and the
+# update-manifests branch, which holds nothing else, has the <channel>.json files that installed apps read. See
+# desktop/release.py for how versions are numbered.
 #
 # To say a channel gets no more releases, so that its users are offered another at once (rather than after 90 days):
-#   gh release download updates -p stable.json && python3 desktop/release.py retire stable.json
-#   gh release upload updates stable.json --clobber
+#   git switch update-manifests && git pull && git show main:desktop/release.py | python3 - retire stable.json
+#   git commit -am "Retire stable" && git push
 name: Desktop release
 
 on:
@@ -211,10 +212,19 @@ jobs:
           gh release edit "v$VERSION" --draft=false $kind
       - name: Point the channel at it
         run: |
-          gh release view updates >/dev/null 2>&1 ||
-            gh release create updates --prerelease --latest=false --target "$GITHUB_SHA" --title "Update manifests" \
-              --notes "Read by installed apps. Nothing here is meant to be downloaded by hand."
-          gh release upload updates "publish/$CHANNEL.json" --clobber
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Another channel's run may push first, so start again from the new head when the push is refused.
+          for attempt in 1 2 3; do
+            git fetch -q --depth 1 origin update-manifests
+            git switch -qf --detach FETCH_HEAD
+            cp "publish/$CHANNEL.json" .
+            git add "$CHANNEL.json"
+            git commit -qm "$CHANNEL $VERSION"
+            if git push -q origin HEAD:update-manifests; then exit 0; fi
+          done
+          echo "::error::Could not push $CHANNEL.json to update-manifests"
+          exit 1
       - name: Remove old builds
         if: env.CHANNEL != 'stable'
         run: |
