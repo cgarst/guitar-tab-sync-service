@@ -107,33 +107,55 @@ def json_bytes(doc):
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def write_files(out_path, manifest, files):
+    """Writes a pack: the manifest first, then `files`, each (archive name, bytes or Path, whether to store it)."""
+    tmp = Path(str(out_path) + ".part")
+    with zipfile.ZipFile(tmp, "w", allowZip64=True) as zf:
+        for name, data, store in [("manifest.json", json_bytes(manifest), False), *files]:
+            info = zipfile.ZipInfo(name, _DATE)
+            info.compress_type = zipfile.ZIP_STORED if store else zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            if isinstance(data, bytes):
+                zf.writestr(info, data)
+                continue
+            size = data.stat().st_size
+            with open(data, "rb") as src, zf.open(info, "w", force_zip64=size >= (1 << 31)) as dst:
+                while chunk := src.read(_CHUNK):
+                    dst.write(chunk)
+    tmp.replace(out_path)
+
+
 def write_mpak(out_path, manifest, sync_bytes, score_path, mix_path, stems, backing=None, videos=()):
     """Manifest first, audio Stored (it is already compressed), the rest Deflated. ZIP64 only when a file needs it."""
-    files = [(f"score/{score_path.name}", score_path, False)]
+    files = [("sync/mix.json", sync_bytes, False)]
+    if backing:
+        files.append(("sync/backing.json", backing[2], False))
+    files += [(f"sync/{v['id']}.json", v["sync"], False) for v in videos]
+    files.append((f"score/{score_path.name}", score_path, False))
     if mix_path:
         files.append((f"audio/{mix_path.name}", mix_path, True))
     files += [(f"audio/{p.name}", p, True) for _, p in stems]
     if backing:
         files.append((f"audio/{backing[0].name}", backing[0], True))
-    tmp = Path(str(out_path) + ".part")
-    with zipfile.ZipFile(tmp, "w", allowZip64=True) as zf:
-        def add_bytes(name, data):
-            info = zipfile.ZipInfo(name, _DATE)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            zf.writestr(info, data)
-        add_bytes("manifest.json", json_bytes(manifest))
-        add_bytes("sync/mix.json", sync_bytes)
-        if backing:
-            add_bytes("sync/backing.json", backing[2])
-        for v in videos:
-            add_bytes(f"sync/{v['id']}.json", v["sync"])
-        for name, path, store in files:
-            info = zipfile.ZipInfo(name, _DATE)
-            info.compress_type = zipfile.ZIP_STORED if store else zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            size = path.stat().st_size
-            with open(path, "rb") as src, zf.open(info, "w", force_zip64=size >= (1 << 31)) as dst:
-                while chunk := src.read(_CHUNK):
-                    dst.write(chunk)
-    tmp.replace(out_path)
+    write_files(out_path, manifest, files)
+
+
+def stems_only(manifest, stems, sync_bytes):
+    """The manifest of a pack with supplied stems, made from the full band pack's `manifest`: its song and score, and the
+    stems in place of its recordings, so neither the full mix nor its YouTube video is in it. `stems` is a list of
+    (id, instrument, label, Path), all on one timeline, whose sync file is `sync_bytes`. With no recording they were split
+    from (SPEC section 8, "Stems with no mix"), the first holds the sync that the others share."""
+    recordings = []
+    for stem_id, instrument, label, path in stems:
+        rec = {"id": stem_id, "role": "stem", "label": label, "stem": {"instrument": instrument},
+               "sources": [{"type": "file", "path": f"audio/stem-{path.name}",
+                            "mime": MIME.get(path.suffix.lstrip("."), "audio/mpeg"),
+                            "size": path.stat().st_size, "sha256": sha256_file(path)}]}
+        if recordings:
+            rec["syncFrom"] = recordings[0]["id"]
+        else:
+            rec["sync"] = {"main": "sync/stems.json"}
+        recordings.append(rec)
+    return {**manifest, "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "generator": GENERATOR,
+            "recordings": recordings,
+            "entries": {"sync/stems.json": {"size": len(sync_bytes), "sha256": sha256_bytes(sync_bytes)}}}

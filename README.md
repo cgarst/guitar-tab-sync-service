@@ -65,6 +65,22 @@ repository's releases and keeps it. Songs are separated one at a time; other job
 If the GPU fails, the CPU separates the song instead. To always use the CPU, set **Separate stems on** to **CPU** in
 **Settings** (desktop app). Allow about 4 GB of free memory, and 2 GB of free disk space for a long song.
 
+## Use your own stems
+
+If you have a song's parts as separate YouTube videos or audio files, you can pack those in place of separated stems.
+On a finished job with a full band pack, select **Add** next to **Your stems**. Enter one YouTube address on each line,
+choose audio files, or both, and select **Add stems**. The job makes `<name> (custom stems).mpak`.
+
+- **Instruments** come from each video's title or file's name ("Drums Only", `Bass.flac`). To set one for a video, start
+  its line with it: `guitar: https://youtu.be/...`. If an instrument can't be told, nothing is downloaded and the job
+  says which one.
+- **All the stems must start together**, as the parts of one recording do. They are aligned to the song's full band
+  audio as a whole, so their intro or speed may differ from it. A stem that is a few milliseconds out of step with the
+  others is moved into place, when it can be checked on its own.
+- **The pack** holds the tab and your stems, on their own timeline with the sync moved to match. It has no full mix and
+  no YouTube video, so a part you supply no stem for is not heard.
+- Adding stems again replaces the pack. A different performance or edit of the song is refused.
+
 ## Run with Docker
 
 1. Create a `.env` file next to `docker-compose.yml`. Only the essentials are active:
@@ -138,6 +154,8 @@ address and token from **Integrations**. For Docker, add `token=<token>` to each
 | `GET` | `/api/job/file?id=<id>` | Download the main file. Add `name=<file>` for another. |
 | `POST` | `/api/job/stems?id=<id>` | Make the stems for a finished job that has none, from the audio it kept. |
 | `POST` | `/api/job/make?id=<id>&output=<kind>` | Make a missing file for a finished job. |
+| `POST` | `/api/job/stem-upload?id=<id>&name=<file name>` | Send an audio file, as the body, to use as a stem. |
+| `POST` | `/api/job/custom-stems?id=<id>` | Make a pack with your own stems. Send `stems`: one `[instrument:] address` or `upload:<id>` on each line. |
 | `GET` | `/healthz` | Check that the service is running. |
 
 To start a job, send `song` (a song ID, song page URL, or search text). Search text returns `409` with a list of matches;

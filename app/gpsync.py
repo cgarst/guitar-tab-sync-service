@@ -2,14 +2,16 @@
 """Request handlers and job runner for the Guitar Pro sync service.
 
 server.py serves HTTP and calls `dispatch(command, params, headers)` for each request. The commands (COMMANDS):
-    index | start | job | stop | delete | make | delete-all | api-delete | api-stop | api-retry-stems | api-make | api-create
-    | api-list | api-job | api-file | api-search | health | openapi | opensearch
+    index | start | job | stop | delete | make | delete-all | custom | custom-start | api-delete | api-stop
+    | api-retry-stems | api-make | api-stem-upload | api-custom-stems | api-create | api-list | api-job | api-file
+    | api-search | health | openapi | opensearch
 From a shell this file also runs the housekeeping and background commands:
     recover          fail jobs left unfinished by a previous container
     sweep            delete expired files and jobs (FILE_TTL_MINUTES, JOB_TTL_MINUTES)
     run <job-id>     the detached runner that executes mpak_job.py for one job
     lite <job-id>    the detached runner that adds the lite pack to a done job
     add <job-id>     the detached runner that downloads a done job's song again to add the outputs it lacks
+    custom <job-id>  the detached runner that makes a pack with supplied stems for a done job
 
 Stdlib only. Job state lives in $DATA_DIR/jobs/<id>/{job.json,log.txt,out/}.
 """
@@ -32,6 +34,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, unquote, urlparse
 
+import custom_stems
 import on_android
 import platform_compat
 import sources
@@ -60,6 +63,11 @@ ID_RE = re.compile(r"^\d{1,9}-[0-9a-f]{6}$")
 STEPS = 4   # mpak_job.py prints [n/4]
 LITE_STEPS = 2   # and [n/2] for a lite download
 LITE_SKIPPED = "skipped in a Level 1 download"   # why a lite job lacks the other outputs
+FULL_BAND, CUSTOM = "(full band).mpak", "(custom stems).mpak"
+UPLOAD_COMMAND = "api-stem-upload"   # the one command whose body is a file (server.py streams it)
+MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "1024") or 1024) << 20
+UPLOADS = "uploads"   # in a job's folder: audio files sent for its custom stems, each in a folder named by its id
+CUSTOM_REQUEST = "custom.json"   # in a job's folder: what its custom stems run was asked for
 
 
 # --------------------------------------------------------------------------- #
@@ -75,6 +83,8 @@ def download_label(name):
     ext = name.rsplit(".", 1)[-1].upper() if "." in name else ""
     if ext == "MPAK" and "(lite)" in name:
         return "Level 1 MPAK"
+    if ext == "MPAK" and "(custom stems)" in name:
+        return "MPAK with Your Stems"
     if ext == "MPAK" and "(stems)" in name:
         return "MPAK with Stems"
     if ext == "MPAK" and "(full band + backing)" in name:
@@ -599,6 +609,12 @@ def view(job, output=DEFAULT_OUTPUT):
                 o["reason"] = why.get(level) or (LITE_SKIPPED if job.get("lite") else "not made")
             v["outputs"].append(o)
         v["can_retry_stems"] = can_retry_stems(job)
+        v["can_add_custom_stems"] = can_add_custom(job)
+        custom = next((f for n, f in by_name.items() if n.endswith(CUSTOM)), None)
+        if custom:
+            v["custom_stems"] = custom
+        if job.get("custom_error"):
+            v["custom_stems_error"] = job["custom_error"]
         if output != DEFAULT_OUTPUT:
             level, label = OUTPUTS[output]
             chosen = next(o for o in v["outputs"] if o["level"] == level)
@@ -964,6 +980,149 @@ def retry_stems(job_id):
     return None
 
 
+# --------------------------------------------------------------------------- #
+# Custom stems: a done job's full band pack gives the tab, the audio and the sync that supplied stems are aligned to
+# --------------------------------------------------------------------------- #
+def full_band_pack(job):
+    name = next((n for n in job.get("files") or [] if n.endswith(FULL_BAND)), None)
+    path = JOBS / job["id"] / "out" / name if name else None
+    return path if path and path.is_file() else None
+
+
+def can_add_custom(job):
+    return job["status"] == "done" and not (job.get("lite") or job.get("purged")) and full_band_pack(job) is not None
+
+
+def no_custom(job):
+    """Why a job cannot be given custom stems, or None."""
+    if not job:
+        return "No such job"
+    if job["status"] != "done":
+        return f"Job is {job['status']}"
+    if not can_add_custom(job):
+        return "This job has no full band pack to align stems to"
+    return None
+
+
+def uploaded(job_id, upload_id):
+    """The file sent under an id, or None."""
+    folder = JOBS / job_id / UPLOADS / upload_id
+    return next((f for f in folder.iterdir() if f.suffix != ".part"), None) if folder.is_dir() else None
+
+
+def save_upload(job_id, name, body):
+    """Keep an audio file for a job's custom stems. Returns (id, file name). Raises RequestError."""
+    name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", name.replace("\\", "/").rsplit("/", 1)[-1]).strip(" .")
+    stem, _, ext = name.rpartition(".")
+    if not stem or ext.lower() not in custom_stems.AUDIO_EXTS:
+        raise custom_stems.RequestError("Send an audio file: " + ", ".join(custom_stems.AUDIO_EXTS) + ".")
+    if not body or not body.length:
+        raise custom_stems.RequestError("The file is empty.")
+    root = JOBS / job_id / UPLOADS
+    remove_old_uploads(root)
+    if root.is_dir() and len(list(root.iterdir())) >= 2 * custom_stems.MAX_STEMS:
+        raise custom_stems.RequestError("Too many files are waiting for this job; try again later.")
+    upload_id = secrets.token_hex(6)
+    folder = root / upload_id
+    folder.mkdir(parents=True)
+    path = folder / (stem[:100] + "." + ext.lower())
+    part = folder / "file.part"
+    try:
+        with open(part, "wb") as f:
+            while chunk := body.read(1 << 20):
+                f.write(chunk)
+        if body.left:
+            raise custom_stems.RequestError("The file did not arrive whole.")
+        part.replace(path)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return upload_id, path.name
+
+
+def remove_old_uploads(root, age=24 * 3600):
+    """Files that were sent and never used."""
+    for folder in root.iterdir() if root.is_dir() else ():
+        try:
+            if time.time() - folder.stat().st_mtime > age:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def add_custom_stems(job_id, text):
+    """Start making a pack with the stems that `text` lists (custom_stems.parse_request). Returns an error message, or None
+    when it started. A pack made this way before is replaced once the new one is ready."""
+    try:
+        wanted = custom_stems.parse_request(text)
+    except custom_stems.RequestError as e:
+        return str(e)
+    with _create_lock:
+        job = read_job(job_id)
+        err = no_custom(job)
+        if err:
+            return err
+        d = JOBS / job["id"]
+        for stem in wanted:
+            if "upload" in stem:
+                path = uploaded(job["id"], stem.pop("upload"))
+                if not path:
+                    return "An uploaded file is no longer there; send it again."
+                stem.update(path=str(path.resolve()), name=path.name)
+        request = {"pack": str(full_band_pack(job).resolve()), "stems": wanted}
+        (d / CUSTOM_REQUEST).write_text(json.dumps(request), encoding="utf-8")
+        (d / STOP).unlink(missing_ok=True)
+        job.pop("custom_error", None)
+        job.update(status="queued", finished=None,
+                   adding={"level": 0, "started": job.get("started"), "finished": job.get("finished"), "code": job.get("code")})
+        job["started"] = None
+        write_job(job)
+    spawn_runner("custom", job["id"])
+    return None
+
+
+ADD_CUSTOM_DIR = "work-custom"   # in a job's out/: where its custom stems run works
+
+
+def run_custom(job_id):
+    """The detached runner for custom stems. The job is done again whatever happens: the files it had are not touched, and
+    a failure is kept in `custom_error`."""
+    job = read_job(job_id)
+    if not (job and job.get("adding")):
+        return
+    d = JOBS / job_id
+    out, temp, request = d / "out", d / "out" / ADD_CUSTOM_DIR, d / CUSTOM_REQUEST
+    shutil.rmtree(temp, ignore_errors=True)
+    temp.mkdir(parents=True)
+    start = len(read_log(job_id))
+    rc, error, stopped = run_download(job, ["--custom-stems", str(request.resolve())], temp, header="Adding your stems")
+    made = next(iter(temp.glob("*" + CUSTOM)), None) if rc == 0 and not stopped else None
+    if made:
+        os.replace(made, out / made.name)
+    else:
+        lines = [l.strip() for l in read_log(job_id)[start:].splitlines() if l.strip()]
+        why = "Stopped" if stopped else error or (lines[-1].removeprefix("ERROR: ") if lines else f"exit code {rc}")
+        job["custom_error"] = why
+        with open(d / "log.txt", "ab") as log:
+            log.write(f"WARNING: your stems were not added: {why}\n".encode())
+    remove_custom_files(d)
+    end_adding(job)
+    (d / STOP).unlink(missing_ok=True)
+
+
+def remove_custom_files(d):
+    """What a custom stems run used: its working folder, its request and the files sent for it."""
+    shutil.rmtree(d / "out" / ADD_CUSTOM_DIR, ignore_errors=True)
+    try:
+        wanted = json.loads((d / CUSTOM_REQUEST).read_text(encoding="utf-8"))["stems"]
+    except (OSError, ValueError, KeyError):
+        wanted = []
+    for stem in wanted:
+        if "path" in stem and Path(stem["path"]).parent.parent == (d / UPLOADS).resolve():
+            shutil.rmtree(Path(stem["path"]).parent, ignore_errors=True)
+    (d / CUSTOM_REQUEST).unlink(missing_ok=True)
+
+
 def recover():
     for j in all_jobs():
         end_interrupted(j, "Interrupted by a service restart")
@@ -975,6 +1134,9 @@ def end_interrupted(job, why):
     stems.remove_temporary(JOBS / job["id"] / "out" / "work")
     if job.get("adding"):
         shutil.rmtree(JOBS / job["id"] / "out" / ADD_DIR, ignore_errors=True)
+        if job["adding"]["level"] == 0:
+            remove_custom_files(JOBS / job["id"])
+            job["custom_error"] = why
         end_adding(job)
     elif job["status"] in ("queued", "running"):
         job.update(status="failed", error=why, finished=now())
@@ -1008,6 +1170,7 @@ def sweep():
     for j in all_jobs():
         if j["status"] in ("queued", "running"):
             continue
+        remove_old_uploads(JOBS / j["id"] / UPLOADS)
         age = seconds_between(j.get("finished") or j["created"])
         if job_ttl and age > job_ttl:
             shutil.rmtree(JOBS / j["id"], ignore_errors=True)
@@ -1110,6 +1273,29 @@ def api_make():
     if err:
         return api_error(404 if err == "No such job" else 409, err)
     emit(view(read_job(param("id")), value), 202, headers=api_headers())
+
+
+def api_stem_upload():
+    job = read_job(param("id"))
+    err = no_custom(job)
+    if err:
+        return api_error(404 if err == "No such job" else 409, err)
+    try:
+        upload_id, name = save_upload(job["id"], param("name"), getattr(_ctx, "upload", None))
+    except custom_stems.RequestError as e:
+        return api_error(400, str(e))
+    emit({"upload": f"upload:{upload_id}", "name": name}, 201, headers=api_headers())
+
+
+def api_custom_stems():
+    try:
+        custom_stems.parse_request(param("stems"))
+    except custom_stems.RequestError as e:
+        return api_error(400, str(e))
+    err = add_custom_stems(param("id"), param("stems"))
+    if err:
+        return api_error(404 if err == "No such job" else 409, err)
+    emit(view(read_job(param("id"))), 202, headers=api_headers())
 
 
 def api_file():
@@ -1278,6 +1464,8 @@ progress{display:block;width:100%;height:6px;margin:16px 0;appearance:none;borde
 progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress-value{background:var(--run)}progress::-moz-progress-bar{background:var(--run)}
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin:20px 0 0}
 .actions.end{margin-top:12px}.actions.end .btn.danger{margin-left:-12px}
+form.stack{flex-direction:column;align-items:stretch}form.stack input,form.stack textarea,main>form.stack input{flex:none}
+textarea{padding:10px 12px;font:.875rem/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);resize:vertical}
 .warn{color:var(--mute)}.err{color:var(--err);font-weight:500}
 pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:12px;
 overflow:auto;font:.8125rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-height:340px;white-space:pre-wrap}
@@ -1773,6 +1961,17 @@ def job_page():
                 else:
                     action = '<button type="button" class="btn alt" disabled>Not made</button>'
             rows.append(f'<div class="file level-{o["level"]}">{info}</div>{action}</div>')
+        if v.get("custom_stems") or v["can_add_custom_stems"]:
+            custom = v.get("custom_stems")
+            info = ('<div class="info"><h3>Your stems<span class="kind">MPAK'
+                    + (file_size(job["id"], custom["name"]) if custom else "")
+                    + '</span></h3><p class="meta">Music Pack with stems you supply, from YouTube or files</p>'
+                    + (f'<p class="meta">{esc(v["custom_stems_error"])}</p>' if v.get("custom_stems_error") else "") + "</div>")
+            actions = (f'<a class="btn alt" href="{esc(custom["file_url"])}" aria-label="Download your stems">Download</a>'
+                       if custom else "")
+            if v["can_add_custom_stems"]:
+                actions += f'<a class="btn alt" href="/custom?id={esc(job["id"])}">{"Replace" if custom else "Add"}</a>'
+            rows.append(f'<div class="file custom">{info}<span class="row-end">{actions}</span></div>')
         parts.append('<h2>Files</h2><div class="files">' + "".join(rows) + "</div>")
     if v.get("stopped"):
         parts.append('<p class="warn">The job was stopped and its files were deleted.</p>')
@@ -1817,7 +2016,60 @@ setTimeout(poll,3000)})();</script>"""
     page(v["name"] or f"Song {v['song']}", body)
 
 
+# Sends the chosen files one at a time, adds the ids they get to the list, then submits the form.
+CUSTOM_JS = r"""<script>(function(){var f=document.getElementById('custom'),files=document.getElementById('files'),
+list=f.elements.stems,say=document.getElementById('say'),go=f.querySelector('button');
+f.addEventListener('submit',function(e){e.preventDefault();var chosen=[].slice.call(files.files),sent=[];go.disabled=true;
+function fail(m){say.textContent=m;go.disabled=false}
+function next(i){if(i===chosen.length){var typed=list.value.trim();if(!typed&&!sent.length)return fail('Give at least one address or file.');
+list.value=(typed?typed+'\n':'')+sent.join('\n');files.value='';f.submit();return}
+var file=chosen[i];say.textContent='Sending '+file.name+' ('+(i+1)+' of '+chosen.length+')\u2026';
+fetch('api/job/stem-upload?id='+encodeURIComponent(f.elements.id.value)+'&name='+encodeURIComponent(file.name),
+{method:'POST',body:file,credentials:'same-origin',headers:{'Content-Type':'application/octet-stream'}})
+.then(function(r){return r.json()}).then(function(r){if(!r.upload)return fail(file.name+': '+r.error);sent.push(r.upload);next(i+1)})
+.catch(function(){fail(file.name+' could not be sent.')})}
+next(0)})})()</script>"""
+
+
+def custom_form(job, text="", error=None, status=200):
+    v = view(job)
+    body = (f'<p class="back"><a href="/job?id={esc(job["id"])}">&larr; Back to the song</a></p>'
+            f'<h1>Your stems</h1><p class="sub">{esc(v["name"] or "Song " + job["song"])}</p>'
+            + (f'<p class="err">{esc(error)}</p>' if error else "")
+            + f'<form class="stack" id="custom" method="post" action="/custom"><input type="hidden" name="id" value="{esc(job["id"])}">'
+            '<label for="stems">YouTube addresses, one on each line</label>'
+            f'<textarea id="stems" name="stems" rows="7" placeholder="https://www.youtube.com/watch?v=&hellip;">{esc(text)}</textarea>'
+            '<label for="files">Audio files</label>'
+            f'<input type="file" id="files" multiple accept="{",".join("." + e for e in custom_stems.AUDIO_EXTS)}">'
+            '<p class="meta">The instrument comes from each video&rsquo;s title or file&rsquo;s name. To set it for a video, '
+            'start the line with it, as in <code>guitar: https://youtu.be/&hellip;</code>. For a file, rename it. All the '
+            'stems must start together, as the parts of one recording do.</p>'
+            '<button>Add stems</button><p class="meta" id="say" role="status"></p></form>' + CUSTOM_JS)
+    page("Your stems", body, status=status)
+
+
+def custom_page():
+    job = read_job(param("id"))
+    err = no_custom(job)
+    if err:
+        return page("Your stems", f'<p class="back"><a href="/">&larr; All jobs</a></p><p class="err">{esc(err)}</p>',
+                    status=404 if err == "No such job" else 409)
+    custom_form(job)
+
+
+def custom_start_page():
+    job = read_job(param("id"))
+    if no_custom(job):
+        return custom_page()
+    err = add_custom_stems(job["id"], param("stems"))
+    if err:
+        return custom_form(job, param("stems"), err, 400)
+    emit("", 303, "text/plain", [f"Location: /job?id={job['id']}"])
+
+
 COMMANDS = {
+    "custom": custom_page, "custom-start": custom_start_page, "api-stem-upload": api_stem_upload,
+    "api-custom-stems": api_custom_stems,
     "index": index, "start": start, "job": job_page, "stop": stop_page, "delete": delete_page, "make": make_page, "delete-all": delete_all_page, "api-delete": api_delete, "api-stop": api_stop, "api-retry-stems": api_retry_stems, "api-make": api_make,
     "api-create": api_create, "api-list": api_list, "api-job": api_job, "api-file": api_file, "api-search": api_search,
     "health": health, "openapi": openapi, "opensearch": opensearch,
@@ -1825,10 +2077,11 @@ COMMANDS = {
 OPEN_COMMANDS = ("health", "openapi", "opensearch")   # need no token (health says less without one)
 
 
-def dispatch(command, params, headers):
+def dispatch(command, params, headers, upload=None):
     """Run one request: `command` is a key of COMMANDS, `params` the query and form values, `headers` the request headers.
     Returns (status, ["Name: value", ...], body) where body is bytes or a Path."""
     _ctx.params = params
+    _ctx.upload = upload
     _ctx.headers = {k.lower(): v for k, v in headers.items()}
     _ctx.set_cookie = []
     _ctx.response = None
@@ -1845,9 +2098,9 @@ def dispatch(command, params, headers):
 
 if __name__ == "__main__":
     JOBS.mkdir(parents=True, exist_ok=True)
-    if len(sys.argv) == 3 and sys.argv[1] in ("run", "stems", "lite", "add"):
-        {"run": run, "stems": run_stems, "lite": run_add_lite, "add": run_add}[sys.argv[1]](sys.argv[2])
+    if len(sys.argv) == 3 and sys.argv[1] in ("run", "stems", "lite", "add", "custom"):
+        {"run": run, "stems": run_stems, "lite": run_add_lite, "add": run_add, "custom": run_custom}[sys.argv[1]](sys.argv[2])
     elif len(sys.argv) == 2 and sys.argv[1] in ("recover", "sweep"):
         {"recover": recover, "sweep": sweep}[sys.argv[1]]()
     else:
-        sys.exit(f"usage: {sys.argv[0]} recover | sweep | run <job-id> | stems <job-id> | lite <job-id> | add <job-id>   (the server is server.py)")
+        sys.exit(f"usage: {sys.argv[0]} recover | sweep | run <job-id> | stems <job-id> | lite <job-id> | add <job-id> | custom <job-id>   (the server is server.py)")

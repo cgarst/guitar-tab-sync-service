@@ -17,7 +17,7 @@ import traceback
 from pathlib import Path
 
 ENABLED = os.environ.get("GPSYNC_ANDROID") == "1"
-RUNNERS = {"run": "run", "stems": "run_stems", "lite": "run_add_lite", "add": "run_add"}   # command -> gpsync function
+RUNNERS = {"run": "run", "stems": "run_stems", "lite": "run_add_lite", "add": "run_add", "custom": "run_custom"}   # command -> gpsync function
 STOP_GRACE = 10   # seconds a stopped job has to end before its runner goes on without it
 
 # ---- the server's process: the queue ----

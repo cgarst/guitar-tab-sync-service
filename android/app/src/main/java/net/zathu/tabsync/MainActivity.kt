@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.webkit.ValueCallback
 import android.view.WindowInsets
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -19,9 +20,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
+private const val PICK_FILES = 2
+
 /** The server's own pages, in a WebView. */
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private var chosen: ValueCallback<Array<Uri>>? = null   // waits for the file picker
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -29,7 +33,22 @@ class MainActivity : Activity() {
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.addJavascriptInterface(UpdateBridge(), "TabSyncUpdates")
-        web.webChromeClient = WebChromeClient()   // so that the page's confirm() dialogs show
+        web.webChromeClient = object : WebChromeClient() {   // also what makes the page's confirm() dialogs show
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                chosen?.onReceiveValue(null)
+                chosen = callback
+                val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "video/mp4", "video/webm"))
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                try {
+                    startActivityForResult(pick, PICK_FILES)
+                } catch (e: ActivityNotFoundException) {
+                    chosen = null
+                    return false
+                }
+                return true
+            }
+        }
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (request.url.host == "127.0.0.1") return false
@@ -80,6 +99,19 @@ class MainActivity : Activity() {
         } catch (e: ActivityNotFoundException) {
             Log.w(TAG, "nothing opens that link")
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        if (request != PICK_FILES) return
+        val many = data?.clipData
+        val uris = when {
+            result != RESULT_OK -> null
+            many != null -> Array(many.itemCount) { many.getItemAt(it).uri }
+            else -> data?.data?.let { arrayOf(it) }
+        }
+        chosen?.onReceiveValue(uris)
+        chosen = null
     }
 
     @Deprecated("Deprecated in Java")

@@ -19,6 +19,7 @@ COPY --from=stems /src/target/release/stems /usr/local/bin/stems
 RUN useradd --create-home --shell /usr/sbin/nologin app \
  && mkdir -p /app /opt/upstream /data \
  && python -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir "numpy==1.26.4" \
  && chown -R app:app /opt/upstream /opt/venv /data
 
 COPY LICENSE /app/LICENSE

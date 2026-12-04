@@ -741,6 +741,187 @@
           }
         }
       }
+    },
+    "/api/job/stem-upload": {
+      "post": {
+        "operationId": "uploadStem",
+        "summary": "Send an audio file to use as a stem",
+        "description": "The body is the file itself (mp3, flac, wav, m4a, mp4, aac, ogg, opus, webm, aif or aiff). The answer's `upload` is a line for `stems` of `/api/job/custom-stems`. A file not used within a day is deleted.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "description": "The file's name. Its extension says what it is, and its words name the instrument.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The file is kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "upload": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "upload",
+                    "name"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`output` is missing or unknown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The output cannot be made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The file is larger than the service accepts."
+          }
+        }
+      }
+    },
+    "/api/job/custom-stems": {
+      "post": {
+        "operationId": "addCustomStems",
+        "summary": "Make a pack with your own stems",
+        "description": "For a finished job with a full band pack. The stems are aligned to the song and packed as `(custom stems).mpak`, replacing an earlier one. Poll the job; a failure leaves it done and is told in `custom_stems_error`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobId"
+          },
+          {
+            "name": "stems",
+            "in": "query",
+            "required": false,
+            "description": "May be sent in a form body instead.",
+            "schema": {
+              "type": "string",
+              "description": "One stem on each line: a YouTube address or `upload:<id>`, optionally started with the instrument, as in `guitar: https://youtu.be/<id>`."
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "stems": {
+                    "type": "string",
+                    "description": "One stem on each line: a YouTube address or `upload:<id>`, optionally started with the instrument, as in `guitar: https://youtu.be/<id>`."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`output` is missing or unknown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The output cannot be made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1189,6 +1370,26 @@
               "lite"
             ],
             "description": "The `output` this answer was asked for."
+          },
+          "can_add_custom_stems": {
+            "type": "boolean",
+            "description": "A done job that can be given your own stems."
+          },
+          "custom_stems": {
+            "type": "object",
+            "description": "The pack with your own stems: `name` and `file_url`.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "file_url": {
+                "type": "string"
+              }
+            }
+          },
+          "custom_stems_error": {
+            "type": "string",
+            "description": "Why the last request for your own stems made no pack."
           }
         }
       }

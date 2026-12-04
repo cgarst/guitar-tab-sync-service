@@ -40,6 +40,10 @@ ROUTES = [  # (method, path, command)
     ("POST", "/api/job/stop", "api-stop"),
     ("POST", "/api/job/stems", "api-retry-stems"),
     ("POST", "/api/job/make", "api-make"),
+    ("POST", "/api/job/stem-upload", "api-stem-upload"),
+    ("POST", "/api/job/custom-stems", "api-custom-stems"),
+    ("GET", "/custom", "custom"),
+    ("POST", "/custom", "custom-start"),
     ("GET", "/api/job/file", "api-file"),
     ("GET", "/api/search", "api-search"),
     ("GET", "/openapi.json", "openapi"),
@@ -60,6 +64,18 @@ def parse_params(query, body="", content_type=""):
     for k, v in pairs + parse_qsl(query, keep_blank_values=True):
         params.setdefault(k, v)
     return params
+
+
+class Upload:
+    """A request body that is read as it arrives: `length` bytes, `left` of them still to come."""
+
+    def __init__(self, stream, length):
+        self.stream, self.length, self.left = stream, length, length
+
+    def read(self, size):
+        chunk = self.stream.read(min(size, self.left)) if self.left else b""
+        self.left -= len(chunk)
+        return chunk
 
 
 class Server(ThreadingHTTPServer):
@@ -97,11 +113,15 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         raw = self.headers.get("Content-Length", "0")
         length = int(raw) if raw.isdigit() else -1
-        if length < 0 or length > MAX_BODY:
+        command = BY_ROUTE.get((self.command, url.path))
+        upload = None
+        if command == gpsync.UPLOAD_COMMAND and 0 <= length <= gpsync.MAX_UPLOAD:
+            upload, body = Upload(self.rfile, length), ""   # a file: the handler streams it to disk
+        elif length < 0 or length > MAX_BODY:
             self.close_connection = True   # the body is not read, so the connection cannot be reused
             return self.send_plain(413, "Request body too large.", ["Connection: close"])
-        body = self.rfile.read(length).decode("utf-8", "replace") if length else ""   # always read it, for keep-alive
-        command = BY_ROUTE.get((self.command, url.path))
+        else:
+            body = self.rfile.read(length).decode("utf-8", "replace") if length else ""   # always read it, for keep-alive
         if not command:
             if url.path in PATHS:
                 allow = ", ".join(sorted({m for m, p, _ in ROUTES if p == url.path}))
@@ -109,10 +129,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_plain(404, "Not found.")
         params = parse_params(url.query, body, self.headers.get("Content-Type", ""))
         try:
-            status, lines, payload = gpsync.dispatch(command, params, dict(self.headers.items()))
+            status, lines, payload = gpsync.dispatch(command, params, dict(self.headers.items()), upload)
+        except (ConnectionError, TimeoutError):
+            raise
         except Exception:
             traceback.print_exc()
+            self.close_connection = self.close_connection or bool(upload and upload.left)
             return self.send_plain(500, "Internal error.")
+        if upload and upload.left:   # refused: the rest of the file is not read
+            self.close_connection = True
+            lines = [*lines, "Connection: close"]
         self.send_response(status)
         for line in lines:
             self.send_header(*line.split(": ", 1))

@@ -31,6 +31,9 @@ CACHE = HERE / ".cache"
 
 # What stems.exe and the libraries beside it import from the Visual C++ runtime.
 VC_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+# For aligning supplied stems (app/align.py). The last line with wheels for macOS older than 14 only, and the one nearest
+# to Android's (android/app/build.gradle.kts).
+NUMPY = "numpy==1.26.4"
 UPSTREAM_REPO = "teaqu/guitar-pro-youtube-sync"
 UPSTREAM_TAG = "v1.2.2"
 UPSTREAM_COMMIT = "7fadb6854e55f1531da090790f683b5f4ddece30"
@@ -207,7 +210,7 @@ def main():
         f.chmod(0o755)
     python = RUNTIME / "python" / ("python.exe" if windows else "bin/python3.12")
     subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--no-compile",
-                    "--no-warn-script-location", "-r", str(RUNTIME / "upstream" / "requirements.txt")], check=True)
+                    "--no-warn-script-location", "-r", str(RUNTIME / "upstream" / "requirements.txt"), NUMPY], check=True)
     shutil.copytree(ROOT / "app", RUNTIME / "app", ignore=shutil.ignore_patterns("__pycache__", "entrypoint.sh", "update.py"))
     for cache in list(RUNTIME.rglob("__pycache__")):
         shutil.rmtree(cache, ignore_errors=True)

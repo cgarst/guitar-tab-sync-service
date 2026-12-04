@@ -13,6 +13,8 @@ Every job also makes a lite pack (Level 1 to people): the tab, and each of the s
 its own sync, with no audio files. With `--lite` that is all a job makes, in two steps (1 tab and sync points, 2 pack): nothing is downloaded from
 YouTube, and neither ffmpeg nor the stem separator is used.
 With `--resume` (the "Make" button for Level 5) it runs steps 3 and 4 from the files a job without stems left in work/.
+With `--custom-stems <request.json>` it makes a pack with stems the person supplied, aligned to the audio of a finished
+job's full band pack (steps: 1 that pack's audio, 2 the stems, 3 alignment, 4 pack). It needs NumPy.
 Steps (printed as [n/4]; parsed by gpsync.py):
     1 tab and audio (song metadata, video points, tab, audio)   2 backing audio   3 stems   4 pack
 The runner's shared sync lock is released after step 2 (this creates the file named by GPSYNC_LOCK_RELEASE): the minutes
@@ -39,6 +41,7 @@ UPSTREAM = Path(os.environ.get("UPSTREAM_DIR", "/opt/upstream"))
 sys.path.insert(0, str(APP))
 sys.path.append(str(UPSTREAM))
 
+import custom_stems  # noqa: E402
 import mpak  # noqa: E402
 import on_android  # noqa: E402
 import platform_compat  # noqa: E402
@@ -345,14 +348,196 @@ def resume_stems(deadline):
     print("\nDone!")
 
 
+def ffmpeg(*args):
+    run = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", *args], capture_output=True, text=True, errors="replace")
+    if run.returncode:
+        raise RuntimeError(f"ffmpeg failed: {run.stderr.strip()[-300:]}")
+
+
+def write_audio(src, dst, delay=0.0):
+    """`src` as the audio file `dst` (.mp3 or .flac), `delay` seconds later: silence is added to its start, or taken off it
+    when negative. A file that needs neither a change nor another format is copied. Only an ordinary audio or video
+    container is opened (custom_stems.DEMUXERS)."""
+    read = ["-format_whitelist", custom_stems.DEMUXERS, "-protocol_whitelist", "file", "-i", str(src), "-map", "0:a:0",
+            "-map_metadata", "-1"]
+    if abs(delay) < 0.001 and src.suffix.lower() == dst.suffix:
+        ffmpeg(*read, "-t", "1", "-f", "null", "-")   # it is what its name says it is
+        shutil.copyfile(src, dst)
+        return
+    filters = []
+    if delay >= 0.001:
+        filters = ["-af", f"adelay={round(delay * 1000)}:all=1"]
+    elif delay <= -0.001:
+        filters = ["-af", f"atrim=start={-delay:.4f},asetpts=PTS-STARTPTS"]
+    codec = ["-c:a", "flac", "-frame_size", "4096"] if dst.suffix == ".flac" else ["-c:a", "libmp3lame", "-q:a", "0"]
+    ffmpeg(*read, *filters, *codec, str(dst))
+
+
+def reference_from(pack, work):
+    """What aligning needs from a full band pack: (manifest, score Path, mix audio Path, the mix's sync file as bytes)."""
+    with zipfile.ZipFile(pack) as z:
+        manifest = json.loads(z.read("manifest.json"))
+        score = manifest["scores"][0]
+        mix = next(r for r in manifest["recordings"] if r["id"] == "mix")
+        audio = next(s for s in mix["sources"] if s["type"] == "file")
+        paths = []
+        for name in (score["path"], audio["path"]):
+            path = work / Path(name).name
+            with z.open(name) as src, open(path, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            paths.append(path)
+        sync = z.read("sync/mix.json")
+    return manifest, paths[0], paths[1], sync
+
+
+def custom_sources(request, manifest):
+    """Each stem of the request, with its instrument and label told before anything is downloaded."""
+    song = manifest.get("song", {})
+    found, unknown = [], []
+    for stem in request["stems"]:
+        if "video" in stem:
+            what, name = f"https://youtu.be/{stem['video']}", ""
+            if not stem["given"]:
+                try:
+                    name = custom_stems.video_title(stem["video"])
+                except (OSError, ValueError, KeyError) as e:
+                    print(f"  Could not read the title of {what}: {e}", flush=True)
+        else:
+            what = stem["name"]
+            name = Path(what).stem
+        instrument, label = custom_stems.identify(stem["given"], name, (song.get("title"), song.get("artist")))
+        if instrument is None:
+            unknown.append(f"{what} ({name})" if "video" in stem and name else what)
+        found.append({**stem, "what": what, "instrument": instrument, "label": label})
+    if unknown:
+        sys.exit("ERROR: Could not tell the instrument of: " + "; ".join(unknown)
+                 + ". Start its line with the instrument, for example \"guitar: <address>\", or rename the file.")
+    for stem, (stem_id, _, label) in zip(found, custom_stems.named([(s["instrument"], s["label"]) for s in found])):
+        stem.update(id=stem_id, label=label)
+        print(f"  {label}: {stem['what']}", flush=True)
+    return found
+
+
+def align_stems(mix_path, paths, labels):
+    """Where the stems sit on the mix: (alignment of the stems together, [seconds each stem must be delayed to agree with
+    the mix beyond that]). They are aligned as their sum, since one instrument alone often cannot be."""
+    try:
+        import numpy as np
+        import align
+    except ImportError as e:
+        sys.exit(f"ERROR: Aligning stems needs NumPy, which is not installed ({e}).")
+    reference = align.decode(mix_path)
+    parts = [align.decode(p) for p in paths]
+    length = max(map(len, parts))
+    total = np.zeros(length, np.float32)
+    for label, part in zip(labels, parts):
+        total[:len(part)] += part
+        short = (length - len(part)) / align.ANALYSIS_RATE
+        if short > 1:
+            print(f"  WARNING: {label} is {short:.1f} s shorter than the longest stem; the stems may not line up.", flush=True)
+    try:
+        found = align.find_alignment(reference, total)
+    except align.AlignError as e:
+        sys.exit(f"ERROR: The stems could not be aligned to the song: {e}")
+    print(f"  The song starts {found.offset:+.3f} s from the start of the stems, speed difference {found.drift * 100:+.3f}% "
+          f"({found.windows} of {found.total} windows agree)", flush=True)
+    for first, last in found.unfit:
+        print(f"  WARNING: the stems do not fit the song from {first:.0f} s to {last:.0f} s.", flush=True)
+    moves = []
+    for label, part in zip(labels, parts):
+        lag, _ = align.lag_of_part(reference, part, found)
+        if lag is None:
+            print(f"  {label}: could not be checked on its own; kept with the others", flush=True)
+            moves.append(0.0)
+        elif abs(lag) <= 0.010:
+            print(f"  {label}: in place", flush=True)
+            moves.append(0.0)
+        else:
+            print(f"  {label}: {abs(lag) * 1000:.0f} ms {'early' if lag > 0 else 'late'}; moved into place", flush=True)
+            moves.append(lag)
+    return found, moves
+
+
+def custom_job(request_path):
+    """`--custom-stems`: a pack with the supplied stems. The stems keep their own timeline: the source's bar times are moved
+    onto it, and only a stem that is out of step with the others is changed."""
+    request = json.loads(Path(request_path).read_text(encoding="utf-8"))
+    pack = Path(request["pack"])
+    base = pack.name.removesuffix(" (full band).mpak")
+    work = Path("work")
+    work.mkdir(exist_ok=True)
+
+    step(1, "Reading the song's audio...")
+    try:
+        manifest, score_path, mix_path, mix_sync = reference_from(pack, work)
+        sync = json.loads(mix_sync)
+        points = sync["points"]
+        if not points or not all(isinstance(p, (int, float)) for p in points):
+            raise ValueError("its sync is not a list of bar times")
+    except (OSError, ValueError, KeyError, StopIteration, zipfile.BadZipFile) as e:
+        sys.exit(f"ERROR: The full band pack could not be read: {e}")
+    song = manifest.get("song", {})
+    print(f"  Song: {song.get('artist')} - {song.get('title')}", flush=True)
+
+    step(2, "Getting the stems...")
+    stems = custom_sources(request, manifest)
+    if any("video" in s for s in stems):
+        import sync as downloader
+    for stem in stems:
+        try:
+            if "video" in stem:
+                path = work / f"in-{stem['id']}.mp3"
+                download_audio(downloader, stem["video"], path)
+            else:
+                given = Path(stem["path"])
+                ext = "flac" if given.suffix.lower().lstrip(".") in custom_stems.LOSSLESS_EXTS else "mp3"
+                path = work / f"in-{stem['id']}.{ext}"
+                write_audio(given, path)
+        except Exception as e:
+            print(f"  {e}", flush=True)
+            why = "it is not audio that can be read" if "path" in stem else "the download failed (see above)"
+            sys.exit(f"ERROR: Could not get the {stem['label']} stem: {why}.")
+        stem["audio"] = path
+    release_lock()
+
+    step(3, "Aligning the stems...")
+    with separation_turn():   # alignment too wants the memory and processor to itself
+        found, moves = align_stems(mix_path, [s["audio"] for s in stems], [s["label"] for s in stems])
+    moved = [found.to_source(t) for t in points]
+    # No bar may fall before the stems begin: if the song starts before they do, all of them get that much silence first.
+    pad = round(max(0.0, -min(moved)), 3)
+    if pad:
+        print(f"  The song starts before the stems do; adding {pad:.3f} s of silence to their start", flush=True)
+
+    step(4, "Packing the .mpak...")
+    packed = []
+    for stem, move in zip(stems, moves):
+        out = work / f"{stem['id']}{stem['audio'].suffix}"
+        write_audio(stem["audio"], out, pad + move)
+        packed.append((stem["id"], stem["instrument"], stem["label"], out))
+    sync_bytes = mpak.json_bytes({**{k: v for k, v in sync.items() if k != "videoId"}, "recording": packed[0][0],
+                                  "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                  "points": [round(t + pad, 4) for t in moved]})
+    result = Path(f"{base} (custom stems).mpak")
+    files = [("sync/stems.json", sync_bytes, False), (manifest["scores"][0]["path"], score_path, False),
+             *((f"audio/stem-{p.name}", p, True) for *_, p in packed)]
+    mpak.write_files(result, mpak.stems_only(manifest, packed, sync_bytes), files)
+    shutil.rmtree(work, ignore_errors=True)
+    print(f"Saved: {result}")
+    print("\nDone!")
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--custom-stems", metavar="REQUEST", help="make a pack with the stems that this request file lists")
     ap.add_argument("--song")
     ap.add_argument("--resume", action="store_true", help="run the separation and packing again from the kept files")
     ap.add_argument("--lite", action="store_true", help="make only the lite pack: tab and YouTube sync, no audio")
     ap.add_argument("--no-stems", action="store_true", help="do not separate stems")
     args = ap.parse_args()
     deadline = float(os.environ["GPSYNC_DEADLINE"]) if os.environ.get("GPSYNC_DEADLINE") else None
+    if args.custom_stems:
+        return custom_job(args.custom_stems)
     if args.resume:
         return resume_stems(deadline)
     if not args.song:
