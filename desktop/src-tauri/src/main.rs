@@ -414,7 +414,9 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
-        .plugin(tauri_plugin_opener::init())
+        // Not the plugin's own link script: it cancels the click and calls a command the server's pages may not use.
+        // Left alone, such links reach on_new_window.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             updates::update_status,

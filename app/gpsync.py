@@ -907,13 +907,8 @@ def active_work():
 # --------------------------------------------------------------------------- #
 # Web pages
 # --------------------------------------------------------------------------- #
-GH_LINK = ('<a class="gh" href="https://github.com/cgarst/guitar-tab-sync-service" target="_blank" rel="noopener" '
-           'aria-label="GitHub repository" title="GitHub"><svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true">'
-           '<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>')
-
 CSS = """
 .foot{display:flex;justify-content:center;align-items:center;gap:14px;margin:32px 0 0}
-.gh{display:flex;color:var(--mute);opacity:.6}.gh:hover{opacity:1;color:var(--fg)}
 button.linkish{min-height:32px;padding:4px;font-size:.875rem;font-weight:400;color:var(--mute);background:none;border:0;text-decoration:underline;text-underline-offset:2px}
 button.linkish:hover{color:var(--fg);background:none}
 dialog{width:min(520px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:20px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:var(--r-lg)}
@@ -1243,7 +1238,7 @@ def page(title, body, refresh=0, status=200, stemdeck=None):
     updates_link = footer_link("updates", "Updates").replace("<button", "<button hidden", 1) if DESKTOP else ""
     emit(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>{meta}
-{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{footer_link("urls", "Integrations")}{updates_link}{footer_link("oss", "Open source")}{GH_LINK}</footer>{integration_dialog()}{updates_dialog() if DESKTOP else ""}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{DESKTOP_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
+{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{footer_link("urls", "Integrations")}{updates_link}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{updates_dialog() if DESKTOP else ""}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{DESKTOP_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
          status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
 
 
