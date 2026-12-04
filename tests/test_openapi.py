@@ -58,7 +58,7 @@ class Base(unittest.TestCase):
 
     def cgi(self, command, token="", token_param=None, data=None, public_base="http://h", **params):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("HTTP_", "v_", "AUTH_"))}
-        env.update(DATA_DIR=data or DATA, UPSTREAM_DIR=str(ROOT / "tests" / "fake_upstream"), UPSTREAM_PYTHON=sys.executable,
+        env.update(DATA_DIR=data or DATA, UPSTREAM_DIR=str(ROOT / "tests" / "fake_upstream_raw"), UPSTREAM_PYTHON=sys.executable,
                    SOURCE_URL=f"http://127.0.0.1:{self.srv.server_port}", PUBLIC_BASE_URL=public_base)
         if token:
             env["AUTH_TOKEN"] = token
@@ -77,11 +77,14 @@ class Base(unittest.TestCase):
         self.assertIn(fragment, lines[0], msg)
 
     def wait_done(self, job_id, data=None, **auth):
-        for _ in range(100):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
             status, _, body = self.cgi("api-job", data=data, id=job_id, **auth)
             if json.loads(body)["status"] in ("done", "failed"):
+                self.assertEqual(json.loads(body)["status"], "done", json.loads(body).get("error"))
                 return
             time.sleep(0.1)
+        self.fail(f"job {job_id} did not finish")
 
 
 class Document(Base):
