@@ -43,7 +43,7 @@ stops running jobs. To check for updates or change the release channel (stable, 
 
 The app needs Android 10 or newer on an arm64 device with 8 GB of memory or more, and does everything on the device. Download the
 `.apk` from [releases](https://github.com/cgarst/guitar-tab-sync-service/releases) and open it. Downloaded files go to
-`Downloads/Tab Sync`, from where you can open them in MajesticTab. Stems take a few minutes for each song, and keep going with
+`Downloads/Tab Sync`, from where you can open them in MajesticTab. A finished job also has an **Open in MajesticTab** button. Stems take a few minutes for each song, and keep going with
 the screen off. The app doesn't update itself.
 
 ## Stems

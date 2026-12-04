@@ -32,6 +32,7 @@ def setup(files, cache, native, runtime_zip, stamp, port, token, emulator):
         UPSTREAM_PYTHON="python",   # named in a job's command line only: Android jobs run inside Python
         HOST="127.0.0.1", PORT=str(port), PUBLIC_BASE_URL=f"http://127.0.0.1:{port}", AUTH_TOKEN=token,
         PATH=f"{bin_dir}:{os.environ.get('PATH', '')}", TMPDIR=str(cache), XDG_CACHE_HOME=str(cache),
+        OPEN_LINK_TEMPLATE="majestictab://open?url={url}", OPEN_LINK_LABEL="MajesticTab",   # the desktop app's default
         STEMS_LIB=str(native / "libseparator.so"), STEMS_FFMPEG=str(bin_dir / "ffmpeg"), STEMS_THREADS="6")
     if emulator:
         os.environ["STEMS_NO_SME"] = "1"
