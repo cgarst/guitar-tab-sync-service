@@ -356,6 +356,9 @@ fn create_window(app: &AppHandle, port: u16) -> tauri::Result<WebviewWindow> {
         .title("Tab Sync")
         .inner_size(820.0, 860.0)
         .min_inner_size(420.0, 480.0)
+        // It should feel like an app, not a web page: no pinch or Ctrl+wheel zoom, no highlighting of its text.
+        .zoom_hotkeys_enabled(false)
+        .initialization_script(include_str!("page.js"))
         .on_navigation(move |url| {
             let ours = url.scheme() == "tauri"
                 || url.scheme() == "about"
