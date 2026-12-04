@@ -1,0 +1,20 @@
+{
+  "version": "0.1.0-alpha.6",
+  "pub_date": "2026-12-04T02:31:04Z",
+  "notes": "",
+  "retired": false,
+  "platforms": {
+    "darwin-aarch64": {
+      "url": "https://github.com/cgarst/guitar-tab-sync-service/releases/download/v0.1.0-alpha.6/Tab.Sync_0.1.0-alpha.6_aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNVltU2o4U1U3dDZJdzVqbUFUZ05JTFFpSlBOWFU3aUVpakp0dGpOK3JkMk1XdW5aeUY4bUdHd0NMRTJwdithQlhPM0p5MUYyVTg4ak1DUFo1ZXFkbnRTd09ybHo3ZndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzUwNTIyCWZpbGU6VGFiIFN5bmMuYXBwLnRhci5negl2ZXJzaW9uOjAuMS4wLWFscGhhLjYKemZUVFNoV0NaSnFOeWY3akYwV0x5cVo4M0RJZGVqdEdSZHZzSUxyWnRwRFVxUHAweTU0QXV0d2lvUGo3Kzl0bENNMlV3L1F0bThVZE9xdFBCaFNMQnc9PQo="
+    },
+    "darwin-x86_64": {
+      "url": "https://github.com/cgarst/guitar-tab-sync-service/releases/download/v0.1.0-alpha.6/Tab.Sync_0.1.0-alpha.6_x64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNVltU2o4U1U3dDZjUmRDK3VIYUFpWEY5c21PNFk0MytVSkwzdE8zLzh4VGZOb09hQ0V6RUtjU2Iybk1aaVdDWjY4WldzeWVnaUNIakxuaFZHS3FnbE1VekxrUTNIUlFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzUxMjE0CWZpbGU6VGFiIFN5bmMuYXBwLnRhci5negl2ZXJzaW9uOjAuMS4wLWFscGhhLjYKQ2MrZlNBWkF3NHlaMGhrUFl1THl1d21VY01CM2dPL1k1ZnhvT0pHTnFZK3c2SllXQUlmZjFSb1ZlcnA0Tm1zNnpBRGwxb3VSSUg0a0tLZjFjajlKRFE9PQo="
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/cgarst/guitar-tab-sync-service/releases/download/v0.1.0-alpha.6/Tab.Sync_0.1.0-alpha.6_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNVltU2o4U1U3dDRXc2ZqYUU3RzR2bkVSajhYMnJ4aDNQa0JTcmhFb3lSRGdFUHN2SUoxbUlsSTBndGhvZnN5T3FhbVZoSUxMbE5HTUFHZ0sweDZjMnVsamxTQ1BYREFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzUwNTg2CWZpbGU6VGFiIFN5bmNfMC4xLjAtYWxwaGEuNl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4xLjAtYWxwaGEuNgpJSmNvdU9EQ1RjckFWOE1rTVFEdmNuMlMwVWVTd0UxN3BoRkxnS0FacU9yZnAzdnFPOGhXakZIVUl4RW9UZmJmN2RFUS91K3ZscFpMdzhIV00wODVDUT09Cg=="
+    }
+  }
+}
