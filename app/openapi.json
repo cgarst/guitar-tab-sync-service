@@ -740,11 +740,12 @@
             "best",
             "stems",
             "backing",
-            "gp"
+            "gp",
+            "lite"
           ],
           "default": "best"
         },
-        "description": "Which file `file`, `file_url` and `open_url` name: `best` (the best the job made), `stems` (Music Pack with stems), `backing` (Music Pack with full band and backing) or `gp` (Guitar Pro file). The job makes every file it can either way. A finished job without the chosen file is reported as `failed`, with the reason in `error`."
+        "description": "Which file `file`, `file_url` and `open_url` name: `best` (the best the job made), `stems` (Music Pack with stems), `backing` (Music Pack with full band and backing), `gp` (Guitar Pro file) or `lite` (Music Pack with the tab and YouTube sync points, no audio files). Starting a job with `lite` makes only that file and downloads no audio; with any other value the job makes every file it can. A finished job without the chosen file is reported as `failed`, with the reason in `error`."
       }
     },
     "responses": {
@@ -870,7 +871,8 @@
               "best",
               "stems",
               "backing",
-              "gp"
+              "gp",
+              "lite"
             ],
             "default": "best"
           }
@@ -989,6 +991,10 @@
             "type": "string",
             "description": "The song's page at the tab source. Absent when the source's address is unknown."
           },
+          "lite": {
+            "type": "boolean",
+            "description": "A lite download: only the lite Music Pack is made."
+          },
           "stopped": {
             "type": "boolean",
             "description": "Someone stopped the job."
@@ -1047,13 +1053,14 @@
           },
           "outputs": {
             "type": "array",
-            "description": "When the job is done: the three outputs in good, better, best order. An output that could not be made has `available: false` and a `reason`.",
+            "description": "When the job is done: the four outputs in lite, good, better, best order. An output that could not be made has `available: false` and a `reason`.",
             "items": {
               "type": "object",
               "properties": {
                 "tier": {
                   "type": "string",
                   "enum": [
+                    "lite",
                     "good",
                     "better",
                     "best"
@@ -1094,7 +1101,8 @@
               "best",
               "stems",
               "backing",
-              "gp"
+              "gp",
+              "lite"
             ],
             "description": "The `output` this answer was asked for."
           }

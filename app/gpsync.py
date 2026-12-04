@@ -57,6 +57,8 @@ DESKTOP = os.environ.get("GPSYNC_DESKTOP") == "1"
 
 ID_RE = re.compile(r"^\d{1,9}-[0-9a-f]{6}$")
 STEPS = 4   # mpak_job.py prints [n/4]
+LITE_STEPS = 2   # and [n/2] for a lite download
+LITE_SKIPPED = "skipped in a lite download"   # why a lite job lacks the other outputs
 
 
 # --------------------------------------------------------------------------- #
@@ -70,6 +72,8 @@ _ctx = threading.local()
 def download_label(name):
     """A download button's text: the file type, not the file name."""
     ext = name.rsplit(".", 1)[-1].upper() if "." in name else ""
+    if ext == "MPAK" and "(lite)" in name:
+        return "Lite MPAK"
     if ext == "MPAK" and "(stems)" in name:
         return "MPAK with Stems"
     if ext == "MPAK" and "(full band + backing)" in name:
@@ -314,14 +318,15 @@ def code_version():
 _create_lock = threading.Lock()
 
 
-def create_job(song, force=False, matched=None, name=None):
-    """Return (job, created). Reuses a queued/running job, or a done one made by the current code, for the same song.
+def create_job(song, force=False, matched=None, name=None, lite=False):
+    """Return (job, created). Reuses a queued/running job, or a done one made by the current code, for the same song. A lite
+    job never stands in for a full one; a done full job, which has the lite pack too, serves a lite request.
     Serialized, so two requests for the same song at once start one job."""
     with _create_lock:
-        return _create_job(song, force, matched, name)
+        return _create_job(song, force, matched, name, lite)
 
 
-def _create_job(song, force, matched, name=None):
+def _create_job(song, force, matched, name=None, lite=False):
     version = code_version()
     if not force:
         for j in all_jobs():
@@ -329,10 +334,17 @@ def _create_job(song, force, matched, name=None):
                 if j["status"] == "done" and (j.get("code") != version
                                               or not (JOBS / j["id"] / "out" / j.get("file", "")).is_file()):
                     continue
+                if j.get("lite"):
+                    if not lite:
+                        continue
+                elif lite and not (j["status"] == "done" and any(n.endswith("(lite).mpak") for n in j.get("files") or [])):
+                    continue
                 return j, False
     job_id = f"{song}-{secrets.token_hex(3)}"
     (JOBS / job_id / "out").mkdir(parents=True)
     job = {"id": job_id, "song": song, "status": "queued", "created": now(), "code": version}
+    if lite:
+        job["lite"] = True
     if name:
         job["name"] = name  # a retry keeps the failed job's "artist - title" until the new log has its own
     if matched:
@@ -451,6 +463,7 @@ def progress_of(text):
 
 
 TIERS = (  # an `all` job's outputs, worst to best: (tier, title, what it is, file-name marker)
+    ("lite", "Lite", "Tab and YouTube sync, no audio files; needs a connection to play", "(lite).mpak"),
     ("good", "Good", "Guitar Pro file with the full band audio embedded", "_synced.gp"),
     ("better", "Better", "Music Pack with the full band and backing as two recordings", "(full band + backing).mpak"),
     ("best", "Best", "Music Pack with the stems separated by StemDeck", "(stems).mpak"),
@@ -459,9 +472,9 @@ TIERS = (  # an `all` job's outputs, worst to best: (tier, title, what it is, fi
 
 # What a caller may ask for with `output`: value -> (tier, name). "best" is the default: the best one the job made.
 OUTPUTS = {"stems": ("best", "Music Pack with stems"), "backing": ("better", "Music Pack with full band and backing"),
-           "gp": ("good", "Guitar Pro file")}
+           "gp": ("good", "Guitar Pro file"), "lite": ("lite", "Lite Music Pack")}
 DEFAULT_OUTPUT = "best"
-OUTPUT_ERROR = "output must be best, stems, backing or gp."
+OUTPUT_ERROR = "output must be best, stems, backing, gp or lite."
 
 
 def requested_output():
@@ -482,6 +495,9 @@ def skip_reasons(text):
     m = re.search(r"WARNING: could not make the Guitar Pro file: ([^\n]*)", text)
     if m:
         why["good"] = m.group(1).strip()
+    m = re.search(r"WARNING: could not make the lite pack: ([^\n]*)", text)
+    if m:
+        why["lite"] = m.group(1).strip()
     return why
 
 
@@ -493,6 +509,21 @@ def source_url(song):
         return None
 
 
+def early_lite(job):
+    """The name of the lite pack of a job that is not done, or None. A full job writes it before the audio and stems."""
+    if job["status"] == "done":
+        return None
+    return next((p.name for p in (JOBS / job["id"] / "out").glob("*(lite).mpak")), None)
+
+
+def job_file_url(job_id, name=None):
+    """The address of a job's file; the main one when no name is given."""
+    u = public_url(f"/api/job/file?id={job_id}")
+    if name:
+        u += f"&name={quote(name, safe='')}"
+    return u + (f"&sig={file_sig(job_id)}" if AUTH_TOKEN else "")
+
+
 def view(job, output=DEFAULT_OUTPUT):
     """Public representation of a job (API and pages). `output` picks the file that `file`, `file_url` and `open_url` name; a
     done job that could not make that one reads as failed to this caller, never as done with some other file."""
@@ -500,7 +531,7 @@ def view(job, output=DEFAULT_OUTPUT):
     v = {
         "id": job["id"], "song": job["song"], "status": job["status"],
         "name": job.get("name") or info["name"],
-        "step": info["step"], "steps": STEPS,
+        "step": info["step"], "steps": LITE_STEPS if job.get("lite") else STEPS,
         "created": job["created"], "started": job.get("started"), "finished": job.get("finished"),
         "error": job.get("error"),
         # Run time (elapsed so far while running) and time spent waiting in the queue.
@@ -515,6 +546,8 @@ def view(job, output=DEFAULT_OUTPUT):
         v["source_url"] = src
     if job.get("matched"):
         v["matched"] = job["matched"]
+    if job.get("lite"):
+        v["lite"] = True
     if job.get("stopped"):
         v["stopped"] = job["stopped"]
     if job["status"] == "running":
@@ -523,10 +556,7 @@ def view(job, output=DEFAULT_OUTPUT):
         v["purged"] = job["purged"]   # the files were deleted (FILE_TTL_MINUTES); start the song again to get them
     elif job["status"] == "done":
         def url_of(name, first):
-            u = public_url(f"/api/job/file?id={job['id']}")
-            if not first:
-                u += f"&name={quote(name, safe='')}"
-            return u + (f"&sig={file_sig(job['id'])}" if AUTH_TOKEN else "")
+            return job_file_url(job["id"], None if first else name)
         names = job.get("files") or [job.get("file")]
         file_url = url_of(names[0], True)
         v.update(file=job.get("file"), file_url=file_url, audio=job.get("audio", True))
@@ -542,7 +572,7 @@ def view(job, output=DEFAULT_OUTPUT):
             if f:
                 o.update(name=f["name"], file_url=f["file_url"])
             else:
-                o["reason"] = why.get(tier) or "not made"
+                o["reason"] = why.get(tier) or (LITE_SKIPPED if job.get("lite") else "not made")
             v["outputs"].append(o)
         v["can_retry_stems"] = can_retry_stems(job)
         if output != DEFAULT_OUTPUT:
@@ -589,13 +619,15 @@ def run(job_id):
     d = JOBS / job_id
     # The job (yt-dlp, ffmpeg, upstream code) has no use for the access token.
     env = {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1", **proxy_env()}
+    lite = bool(job.get("lite"))   # downloads nothing from YouTube, so it does not wait its turn
     with open(DATA / "sync.lock", "a+") as lock:
-        while not platform_compat.try_lock(lock):  # queue behind any running sync
+        while not (lite or platform_compat.try_lock(lock)):  # queue behind any running sync
             if stop_requested(job_id):
                 return finish_stopped(job)
             time.sleep(0.5)
         if stop_requested(job_id):
-            platform_compat.unlock(lock)
+            if not lite:
+                platform_compat.unlock(lock)
             return finish_stopped(job)
         job.update(status="running", started=now())
         write_job(job)
@@ -605,14 +637,14 @@ def run(job_id):
         # StemDeck job.
         release = d / "release-lock"
         release.unlink(missing_ok=True)
-        held = [True]
+        held = [not lite]
 
         def let_go():
             if held[0] and release.exists():
                 platform_compat.unlock(lock)
                 held[0] = False
 
-        cmd = [PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"]]
+        cmd = [PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"], *(["--lite"] if lite else [])]
         env.update(GPSYNC_LOCK_RELEASE=str(release.resolve()), GPSYNC_DEADLINE=str(time.time() + MPAK_TIMEOUT - 30))
         with open(d / "log.txt", "ab", buffering=0) as log:
             try:
@@ -697,9 +729,10 @@ def cancel_stemdeck_job(job_id):
 
 def output_files(out_dir):
     """Every output that applies, best first (the first is the main file)."""
-    packs = sorted(out_dir.glob("*.mpak"), key=lambda p: p.name)
+    lite = sorted(p.name for p in out_dir.glob("*(lite).mpak"))   # last: it is never the main file of a full job
+    packs = [p for p in out_dir.glob("*.mpak") if p.name not in lite]
     rank = lambda p: (0 if "(stems)" in p.name else 1, p.name)
-    return [p.name for p in sorted(packs, key=rank)] + [p.name for p in sorted(out_dir.glob("*_synced.gp"))]
+    return [p.name for p in sorted(packs, key=rank)] + [p.name for p in sorted(out_dir.glob("*_synced.gp"))] + lite
 
 
 def run_stems(job_id):
@@ -748,7 +781,7 @@ def kept_for_retry(out, job):
 
 def can_retry_stems(job):
     """A done job whose separation failed but whose audio is still kept, with StemDeck turned on."""
-    if job["status"] != "done" or job.get("purged") or not stemdeck_module.configured_url():
+    if job["status"] != "done" or job.get("lite") or job.get("purged") or not stemdeck_module.configured_url():
         return False
     out = JOBS / job["id"] / "out"
     return (out / "work" / "resume.json").is_file() and not any("(stems).mpak" in n for n in job.get("files") or [])
@@ -806,7 +839,8 @@ def start_from_params():
         return None, None, err
     old = read_job(param("retry"))   # set by the Retry button: the failed job this one replaces
     name = old.get("name") if old and old["status"] == "failed" and old["song"] == song else None
-    job, created = create_job(song, force=param("force") in ("1", "true"), matched=matched, name=name)
+    lite = param("output") == "lite" or param("lite") == "1"
+    job, created = create_job(song, force=param("force") in ("1", "true"), matched=matched, name=name, lite=lite)
     return job, created, None
 
 
@@ -884,6 +918,9 @@ def api_file():
     job = read_job(param("id"))
     if not job:
         return api_error(404, "No such job")
+    early = early_lite(job)
+    if early and param("name") == early:
+        return send_file(JOBS / job["id"] / "out" / early)
     if job["status"] != "done":
         return api_error(409, f"Job is {job['status']}; no file available")
     if job.get("purged"):
@@ -899,6 +936,10 @@ def api_file():
     path = JOBS / job["id"] / "out" / name
     if job["status"] != "done" or not path.is_file():
         return api_error(409, f"Job is {job['status']}; no file available")
+    send_file(path)
+
+
+def send_file(path):
     ascii_name = re.sub(r'[^A-Za-z0-9._ -]', "_", path.name)
     emit(path, 200, "application/octet-stream", api_headers() + [
         f"Content-Disposition: attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(path.name)}"])
@@ -1001,7 +1042,17 @@ button:active,.btn:active{transform:scale(var(--scale-small))}
 .btn.alt:hover{background:var(--hover);border-color:var(--mute)}
 .btn.danger{background:transparent;color:var(--err);border-color:transparent}
 .btn.danger:hover{background:var(--hover);border-color:transparent}
+button.btn[disabled]{color:var(--mute);background:transparent;border-color:var(--line);cursor:default;transform:none}
 .btn.small{min-height:32px;padding:4px 12px;font-size:.8125rem}
+.split{display:flex;position:relative}.split>button{flex:1;border-radius:var(--r) 0 0 var(--r)}
+.more{display:flex}.more summary{display:grid;place-items:center;min-width:44px;height:100%;color:var(--on-accent);background:var(--accent);border:1px solid var(--accent);border-left-color:var(--on-accent);border-radius:0 var(--r) var(--r) 0;cursor:pointer;list-style:none}
+.more summary::-webkit-details-marker{display:none}.more summary:hover{background:var(--accent-hover)}
+.btn.alt~.more summary{color:var(--fg);background:var(--surface);border-color:var(--line);border-left:0}.btn.alt~.more summary:hover{background:var(--hover)}
+.more summary::before{content:"";width:7px;height:7px;margin-top:-4px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.menu{position:absolute;z-index:2;top:calc(100% + 4px);right:0;width:max-content;max-width:min(280px,calc(100vw - 32px));padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:0 6px 20px rgba(0,0,0,.18)}
+.menu button{display:block;width:100%;text-align:left;white-space:normal;color:var(--fg);background:none;border:0}
+.menu button:hover{background:var(--hover)}.menu span{display:block;font-weight:400;font-size:.8125rem;color:var(--mute)}
+.group.menus{overflow:visible}.menus li:first-child{border-radius:var(--r-lg) var(--r-lg) 0 0}.menus li:last-child{border-radius:0 0 var(--r-lg) var(--r-lg)}
 .toggle{position:absolute;opacity:0;pointer-events:none}.edit{cursor:pointer}
 .recent-head{display:flex;justify-content:space-between;align-items:center;margin:32px 0 8px}.recent-head h2{margin:0}
 .del{display:none}#edit:checked~.del{display:flex}#edit:checked~ul .del{display:flex}
@@ -1033,7 +1084,7 @@ progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress
 .warn{color:var(--mute)}.err{color:var(--err);font-weight:500}
 pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:12px;
 overflow:auto;font:.8125rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-height:340px;white-space:pre-wrap}
-@media(max-width:520px){main{padding:24px 16px 48px}main>form{flex-wrap:wrap}main>form input{flex:1 1 100%}main>form button{width:100%}.file .btn{width:100%}.file .na{width:100%}}
+@media(max-width:520px){main{padding:24px 16px 48px}main>form{flex-wrap:wrap}main>form input{flex:1 1 100%}main>form button{width:100%}main>form .split{width:100%}.file .btn{width:100%}.file .na{width:100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}button:active,.btn:active{transform:none}}
 """
 
@@ -1177,9 +1228,31 @@ load('/stemdeck',{method:'POST',body:new URLSearchParams({action:need})}).then(f
 var e=c&&c.querySelector('.err');if(e)return ask(need,e.textContent);watch(mine)})
 .catch(function(){if(mine===run)ask(need,'StemDeck could not be started.')})};
 el('skip').onclick=send;el('cancel').onclick=function(){d.close()};d.addEventListener('close',function(){run++});
-f.addEventListener('submit',function(e){var c=document.getElementById('stemdeck'),n=c&&c.dataset.need;
+f.addEventListener('submit',function(e){if(e.submitter&&e.submitter.name==='lite')return;var c=document.getElementById('stemdeck'),n=c&&c.dataset.need;
 if(n!=='start'&&n!=='open'&&n!=='wait')return;e.preventDefault();
 if(n==='wait'){var mine=++run;need='start';wait();watch(mine)}else ask(n);d.showModal()})})()</script>"""
+
+
+LITE_NOTE = "Tab and YouTube sync only. No audio files or stems."
+
+
+def download_button(lite=False, alt=False):
+    """A form's submit button with an arrow that opens the other kind of download. `lite` swaps which is which. The main button
+    comes first, so Enter in the form presses it."""
+    cls = ' class="btn alt"' if alt else ""
+    flag = ' name="lite" value="1"'
+    label, other = ("Lite download", "Full download") if lite else ("Download", "Lite download")
+    note = "The Guitar Pro file and Music Packs, with audio." if lite else LITE_NOTE
+    return (f'<div class="split"><button{cls}{flag if lite else ""}>{label}</button>'
+            '<details class="more"><summary aria-label="More download options" title="More download options"></summary>'
+            f'<div class="menu"><button{"" if lite else flag}>{other}<span>{note}</span></button></div></details></div>')
+
+
+# Closes a download menu on Escape or a click elsewhere (it opens and works without this).
+MENU_JS = """<script>(function(){function close(keep){[].forEach.call(document.querySelectorAll('details.more[open]'),function(d){if(d!==keep)d.open=false})}
+document.addEventListener('click',function(e){close(e.target.closest('details.more'))});
+document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;var d=document.querySelector('details.more[open]');
+if(d){close();d.querySelector('summary').focus()}})})()</script>"""
 
 
 def stemdeck_page():
@@ -1327,7 +1400,7 @@ def page(title, body, refresh=0, status=200, stemdeck=None):
     updates_link = footer_link("updates", "Updates").replace("<button", "<button hidden", 1) if DESKTOP else ""
     emit(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>{meta}
-{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{footer_link("urls", "Integrations")}{updates_link}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{updates_dialog() if DESKTOP else ""}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{DESKTOP_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
+{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{footer_link("urls", "Integrations")}{updates_link}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{updates_dialog() if DESKTOP else ""}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{MENU_JS}{DESKTOP_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
          status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
 
 
@@ -1353,7 +1426,7 @@ def stemdeck_version():
 def index():
     rows = "".join(
         f'<li><span><a href="/job?id={esc(j["id"])}">{esc(view(j)["name"] or "Song " + j["song"])}</a>'
-        f'</span>'
+        f'{" <span class=meta>Lite</span>" if j.get("lite") else ""}</span>'
         f'<span class="row-end">{pill(shown_status(j))} <span class="meta">{esc(fmt_duration(view(j)["duration_seconds"]))}</span>'
         f'{"" if j["status"] in ("queued", "running") else delete_button(j["id"], hidden=True)}</span></li>'
         for j in all_jobs()[:10])
@@ -1378,12 +1451,12 @@ def index():
 <h1>Tab Sync Service</h1><p class="sub">Tab, full band and backing audio, and stems.</p>
 {stems_note}<form method="post" action="/get" id="search">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
-<button>Download</button></form>
+{download_button()}</form>
 {card}{recent}""" + (STEMDECK_REMIND_DIALOG + STEMDECK_REMIND_JS if card else "")
          + (STEMDECK_POLL_JS if DESKTOP and stemdeck_manager.enabled() else ""), stemdeck=sd)
 
 
-def results_page(query):
+def results_page(query, lite=False):
     """Search text typed into the form: list what the source found, each with a button that starts the job."""
     try:
         hits = search_songs(query, 10)
@@ -1392,16 +1465,16 @@ def results_page(query):
     rows = "".join(
         f'<li><span>{esc(h["artist"])} &ndash; <a href="{esc(h["url"])}" target="_blank" rel="noopener">{esc(h["title"])}</a> <span class="meta">#{h["song"]}</span></span>'
         f'<form method="post" action="/get" style="margin:0"><input type="hidden" name="song" value="{h["song"]}">'
-        f'<button class="btn alt">Download</button></form></li>' for h in hits)
+        f'{download_button(lite, alt=True)}</form></li>' for h in hits)
     body = f'<p class="back"><a href="/">&larr; Back</a></p><h1>Results for &ldquo;{esc(query)}&rdquo;</h1>'
-    page("Tab Sync Service", body + (f'<ul class="group">{rows}</ul>' if rows else '<p class="sub">Nothing found.</p>'))
+    page("Tab Sync Service", body + (f'<ul class="group menus">{rows}</ul>' if rows else '<p class="sub">Nothing found.</p>'))
 
 
 def start():
     """The form's POST, or a link (`/get?q=<song id, URL or search text>`). The web page makes everything that applies by default."""
     raw = param("song") or param("q")
     if raw and not normalize_song(raw):
-        return results_page(raw)
+        return results_page(raw, param("lite") == "1" or param("output") == "lite")
     job, _, err = start_from_params()
     if err:
         return page("Tab Sync Service", f'<p class="err">{esc(err)}</p><p><a href="/">Back</a></p>', status=400)
@@ -1459,7 +1532,14 @@ def retry_button(job):
     this one."""
     return (f'<form method="post" action="/get" style="margin:0"><input type="hidden" name="song" value="{esc(job["song"])}">'
             f'<input type="hidden" name="retry" value="{esc(job["id"])}">'
+            + ('<input type="hidden" name="lite" value="1">' if job.get("lite") else "") +
             '<button class="btn small" title="Start this song again as a new job">Retry</button></form>')
+
+
+def again_button(job, label, title, lite=False):
+    """A button that starts a download of this job's song, as the front page does."""
+    return (f'<form method="post" action="/get" style="margin:0"><input type="hidden" name="song" value="{esc(job["song"])}">'
+            f'<button class="btn alt" title="{esc(title)}"{" name=lite value=1" if lite else ""}>{esc(label)}</button></form>')
 
 
 def job_page():
@@ -1495,21 +1575,33 @@ def job_page():
         primary = None if v.get("open_url") else next((o["tier"] for o in reversed(outputs) if o["available"]), None)
         rows = []
         for o in outputs:
-            kind = {"best": "MPAK with Stems", "better": "MPAK with Full Band + Backing", "good": "GP"}[o["tier"]]
+            kind = {"lite": "MPAK, YouTube only", "best": "MPAK with Stems", "better": "MPAK with Full Band + Backing", "good": "GP"}[o["tier"]]
             info = f'<div class="info"><h3>{esc(o["title"])}<span class="kind">{esc(kind)}</span></h3><p class="meta">{esc(o["description"])}</p>'
             if o["available"]:
                 cls = "btn" if o["tier"] == primary else "btn alt"
                 action = f'<a class="{cls}" href="{esc(o["file_url"])}" aria-label="Download {esc(kind)}">Download</a>'
             else:
-                info += f'<p class="meta">Not made: {esc(o["reason"])}</p>'
-                action = ""
-                if o["tier"] == "best" and v.get("can_retry_stems"):
+                # The button says where the file stands; a line of text is added only when there is a cause to tell.
+                if o["reason"] not in ("not made", LITE_SKIPPED):
+                    info += f'<p class="meta">{esc(o["reason"][:1].upper() + o["reason"][1:])}</p>'
+                if v.get("lite"):
+                    action = again_button(job, "Full download", "Start the full download, which makes Good, Better and Best")
+                elif o["tier"] == "lite":   # a job from before there were lite packs
+                    action = again_button(job, "Make Lite", "Make the lite pack as a new job", lite=True)
+                elif o["tier"] == "best" and v.get("can_retry_stems"):
                     action = (f'<form method="post" action="/retry-stems" style="margin:0"><input type="hidden" name="id" value="{esc(job["id"])}">'
                               '<button class="btn alt" title="Separate the stems and pack them">Make stems</button></form>')
+                else:
+                    action = '<button type="button" class="btn alt" disabled>Not made</button>'
             if o["tier"] == "best" and not o["available"] and DESKTOP and stemdeck_manager.enabled() and not stemdeck_version():
                 info += '<p class="meta"><a href="/">Set up or open StemDeck</a>, then press Make stems here.</p>'
             rows.append(f'<div class="file t-{o["tier"]}">{info}</div>{action}</div>')
         parts.append('<h2>Files</h2><div class="files">' + "".join(rows) + "</div>")
+    lite = early_lite(job)
+    if lite:
+        _, title, what, _ = TIERS[0]
+        parts.append(f'<h2>Files</h2><div class="files"><div class="file t-lite"><div class="info"><h3>{title}<span class="kind">MPAK, YouTube only</span></h3>'
+                     f'<p class="meta">{what}</p></div><a class="btn" href="{esc(job_file_url(job["id"], lite))}" aria-label="Download Lite MPAK">Download</a></div></div>')
     if v.get("stopped"):
         parts.append('<p class="warn">The job was stopped and its files were deleted.</p>')
     elif v["status"] == "failed":

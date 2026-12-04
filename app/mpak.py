@@ -44,15 +44,19 @@ def build_sync(points, video_id, revision_id, recording="mix"):
 
 
 def build_manifest(*, title, artist, score_path, mix_path, stems, video_id, sync_bytes, mix_duration_ms=None, origin=None,
-                   backing=None):
+                   backing=None, videos=()):
     """`stems` is a list of (name, Path) in pack order. Every path is a real file, so sizes and hashes are true.
-    `backing`, when given, is (Path, video_id, sync_bytes, label): a second recording (role `backing`) with a sync file of its own."""
+    `backing`, when given, is (Path, video_id, sync_bytes, label): a second recording (role `backing`) with a sync file of its own.
+    `videos` are more recordings that are a YouTube video only, each a dict of `id`, `role`, `label`, `video_id` and `sync` (bytes).
+    A `mix_path` of None makes the mix such a recording too."""
     score_sha = sha256_file(score_path)
-    mix_source = {"type": "file", "path": f"audio/{mix_path.name}", "mime": MIME.get(mix_path.suffix.lstrip("."), "audio/mpeg"),
-                  "size": mix_path.stat().st_size, "sha256": sha256_file(mix_path)}
-    if mix_duration_ms:
-        mix_source["durationMs"] = mix_duration_ms
-    sources = [mix_source]
+    sources = []
+    if mix_path:
+        mix_source = {"type": "file", "path": f"audio/{mix_path.name}", "mime": MIME.get(mix_path.suffix.lstrip("."), "audio/mpeg"),
+                      "size": mix_path.stat().st_size, "sha256": sha256_file(mix_path)}
+        if mix_duration_ms:
+            mix_source["durationMs"] = mix_duration_ms
+        sources.append(mix_source)
     if video_id:
         sources.append({"type": "youtube", "videoId": video_id})
     # The stems are the mix's stem layer (SPEC section 8): nested in it, so they share its sync and reach its YouTube
@@ -78,6 +82,11 @@ def build_manifest(*, title, artist, score_path, mix_path, stems, video_id, sync
         recordings.append({"id": "backing", "role": "backing", "label": b_label, "sync": {"main": "sync/backing.json"},
                            "sources": b_sources})
         entries["sync/backing.json"] = {"size": len(b_sync), "sha256": sha256_bytes(b_sync)}
+    for v in videos:
+        path = f"sync/{v['id']}.json"
+        recordings.append({"id": v["id"], "role": v["role"], "label": v["label"], "sync": {"main": path},
+                           "sources": [{"type": "youtube", "videoId": v["video_id"]}]})
+        entries[path] = {"size": len(v["sync"]), "sha256": sha256_bytes(v["sync"])}
     score = {"id": "main", "path": f"score/{score_path.name}", "format": "gp", "name": score_path.name,
              "sha256": score_sha, "size": score_path.stat().st_size}
     if origin:  # SPEC section 6.4: where the score came from, a label for people; left out when unknown
@@ -97,9 +106,11 @@ def json_bytes(doc):
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def write_mpak(out_path, manifest, sync_bytes, score_path, mix_path, stems, backing=None):
+def write_mpak(out_path, manifest, sync_bytes, score_path, mix_path, stems, backing=None, videos=()):
     """Manifest first, audio Stored (it is already compressed), the rest Deflated. ZIP64 only when a file needs it."""
-    files = [(f"score/{score_path.name}", score_path, False), (f"audio/{mix_path.name}", mix_path, True)]
+    files = [(f"score/{score_path.name}", score_path, False)]
+    if mix_path:
+        files.append((f"audio/{mix_path.name}", mix_path, True))
     files += [(f"audio/{p.name}", p, True) for _, p in stems]
     if backing:
         files.append((f"audio/{backing[0].name}", backing[0], True))
@@ -114,6 +125,8 @@ def write_mpak(out_path, manifest, sync_bytes, score_path, mix_path, stems, back
         add_bytes("sync/mix.json", sync_bytes)
         if backing:
             add_bytes("sync/backing.json", backing[2])
+        for v in videos:
+            add_bytes(f"sync/{v['id']}.json", v["sync"])
         for name, path, store in files:
             info = zipfile.ZipInfo(name, _DATE)
             info.compress_type = zipfile.ZIP_STORED if store else zipfile.ZIP_DEFLATED

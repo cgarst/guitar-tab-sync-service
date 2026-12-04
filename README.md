@@ -13,10 +13,16 @@ One job makes each of these files that it can:
 | Best | `<name> (stems).mpak` | Tab, full audio, and six stems (vocals, drums, bass, guitar, keys, other) | [StemDeck](https://github.com/stemdeckapp/stemdeck) |
 | Better | `<name> (full band + backing).mpak` | Full band and backing track, each with its own sync points | A backing video for the song |
 | Good | `<name>_synced.gp` | Guitar Pro file with embedded full band audio | |
+| Lite | `<name> (lite).mpak` | Tab and every YouTube video the source has (full band, backing, solo, and others), each with its own sync points. No audio files. | |
 
 If a pack can't be made, the job logs a warning and keeps the other files. To make missing stems from the audio a job kept,
 select **Make stems** on its job page. On a CPU, separation takes minutes per song. To cancel a queued or running job,
 select **Stop**.
+
+To get only the lite pack, open the arrow next to **Download** and select **Lite download**. It downloads no audio and
+makes no stems, and it doesn't wait for other jobs. Playing a lite pack needs a reader that plays YouTube sources, and a
+connection. For the other files, select **Full download** on the job page. A full download offers its lite pack as soon as it has
+the tab and sync points, before the audio and stems are ready.
 
 ## Install the desktop app
 
@@ -108,8 +114,9 @@ address and token from **Integrations**. For Docker, add `token=<token>` to each
 To start a job, send `song` (a song ID, song page URL, or search text). Search text returns `409` with a list of matches;
 send the `song` ID you want, or add `first=1` to take the first match. To rerun a song, add `force=1`.
 
-`file_url` names the best file the job made. To ask for one kind, add `output=stems`, `output=backing`, or `output=gp`. If
-the job couldn't make that file, it reports `failed` with the reason.
+`file_url` names the best file the job made. To ask for one kind, add `output=stems`, `output=backing`, `output=gp`, or
+`output=lite`. If the job couldn't make that file, it reports `failed` with the reason. When you start a job,
+`output=lite` also makes it a lite download, which fetches no audio.
 
 ```sh
 curl -X POST -d song=23063 localhost:8080/api/jobs
