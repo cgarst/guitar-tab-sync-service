@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Deleting a job from the list deletes its record, log and files."""
-import json, os, subprocess, sys, tempfile, unittest, shutil
+import json, os, re, subprocess, sys, tempfile, unittest, shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -92,6 +92,28 @@ class Delete(unittest.TestCase):
         self.assertIn('id="edit"', body)
         self.assertIn("Edit", body)
         self.assertIn('name="id" value="7-aaaaaa"', body)
+
+    def test_the_list_pages_through_every_job(self):
+        for n in range(1, 24):
+            self.make(f"{n}-aaaaaa", "done")
+        shown = []
+        for number in ("1", "2", "3"):
+            _, body = self.call("index", page=number)
+            self.assertIn(f"Page {number} of 3", body)
+            shown += re.findall(r'href="/job\?id=([^"]+)"', body)
+        self.assertEqual(sorted(shown), sorted(f"{n}-aaaaaa" for n in range(1, 24)))
+        self.assertIn("Page 3 of 3", self.call("index", page="99")[1])
+        for bad in ("0", "-1", "x"):
+            self.assertIn("Page 1 of 3", self.call("index", page=bad)[1])
+
+    def test_a_short_list_has_no_pager(self):
+        self.make("7-aaaaaa", "done")
+        self.assertNotIn('class="pager"', self.call("index")[1])
+
+    def test_delete_returns_to_the_same_page(self):
+        self.make("7-aaaaaa", "done")
+        head, _ = self.call("delete", id="7-aaaaaa", page="2")
+        self.assertIn("Location: /?page=2", head)
 
 
 if __name__ == "__main__":

@@ -1442,6 +1442,8 @@ button.btn[disabled]{color:var(--mute);background:transparent;border-color:var(-
 .del{display:none}#edit:checked~.del{display:flex}#edit:checked~ul .del{display:flex}
 .edit .off,#edit:checked~.recent-head .on{display:none}#edit:checked~.recent-head .off{display:inline}
 #edit:focus-visible~.recent-head .edit{outline:2px solid var(--focus);outline-offset:2px}
+.pager{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px}
+.btn.alt.off{color:var(--mute);background:transparent;border-color:var(--line);cursor:default;transform:none}
 .row-end{display:flex;align-items:center;gap:12px;flex-shrink:0;white-space:nowrap}
 .group,.files{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden}
 ul{list-style:none;padding:0;margin:0}.group{margin-top:20px}.files{margin-top:0}
@@ -1794,23 +1796,55 @@ document.addEventListener('visibilitychange',poll);
 timer=setTimeout(poll,2000)})()</script>"""
 
 
+PAGE_SIZE = 10   # songs on each page of the front page's Recent list
+
+
+def page_param():
+    """The `page` of the Recent list that was asked for; 1 when there is none."""
+    try:
+        return max(int(param("page") or 1), 1)
+    except ValueError:
+        return 1
+
+
+def front_url(number):
+    return f"/?page={number}" if number > 1 else "/"
+
+
+def pager(number, pages):
+    """The links to the newer and older pages, when the list has more than one."""
+    if pages < 2:
+        return ""
+
+    def link(to, label):
+        if 1 <= to <= pages:
+            return f'<a class="btn alt small" href="{front_url(to)}">{label}</a>'
+        return f'<span class="btn alt small off" aria-disabled="true">{label}</span>'
+    return (f'<nav class="pager" aria-label="Pages">{link(number - 1, "&larr; Newer")}'
+            f'<span class="meta">Page {number} of {pages}</span>{link(number + 1, "Older &rarr;")}</nav>')
+
+
 def index():
+    jobs = all_jobs()
+    pages = max((len(jobs) + PAGE_SIZE - 1) // PAGE_SIZE, 1)
+    number = min(page_param(), pages)   # a page that deletes have emptied shows the last one
     rows = "".join(
         f'<li><span><a href="/job?id={esc(j["id"])}">{esc(view(j)["name"] or "Song " + j["song"])}</a>'
         f'{" <span class=meta>Level 1</span>" if j.get("lite") else ""}</span>'
         f'<span class="row-end">{pill(shown_status(j))} <span class="meta">{esc(fmt_duration(view(j)["duration_seconds"]))}</span>'
-        f'{"" if j["status"] in ("queued", "running") else delete_button(j["id"], hidden=True)}</span></li>'
-        for j in all_jobs()[:10])
+        f'{"" if j["status"] in ("queued", "running") else delete_button(j["id"], hidden=True, from_page=number)}</span></li>'
+        for j in jobs[(number - 1) * PAGE_SIZE:number * PAGE_SIZE])
+    can_edit = any(j["status"] not in ("queued", "running") for j in jobs)
     delete_all = ('<form class="del" method="post" action="/delete-all" style="margin:0 0 8px" '
                  'onsubmit="return confirm(\'Remove every finished song from the list and delete its files?\')">'
                  '<button class="btn alt small">Delete all</button></form>'
-                 if any(j["status"] not in ("queued", "running") for j in all_jobs()) else "")
+                 if can_edit else "")
     # Delete buttons stay hidden until the Edit toggle (a checkbox, so it needs no script) is on.
-    can_edit = any(j["status"] not in ("queued", "running") for j in all_jobs())
     recent = ('<input type="checkbox" id="edit" class="toggle"><div class="recent-head"><h2>Recent</h2>'
               + ('<label for="edit" class="btn alt small edit"><span class="on">Edit</span><span class="off">Done</span></label>'
                  if can_edit else "")
-              + "</div>" + delete_all + ('<ul class="group">' + rows + "</ul>" if rows else '<p class="sub">Nothing yet.</p>'))
+              + "</div>" + delete_all + ('<ul class="group">' + rows + "</ul>" if rows else '<p class="sub">Nothing yet.</p>')
+              + pager(number, pages))
     # The form makes everything that applies. Say so when stems are not possible, rather than hiding it.
     stems_note = ("" if stems.available() else '<p class="warn">Stems are unavailable: '
                   + ("the stem separator is not installed" if stems.enabled() else "they are turned off") + ".</p>")
@@ -1864,7 +1898,7 @@ def delete_page():
     err = delete_job(param("id"))
     if err and err != "No such job":
         return page("Tab Sync Service", f'<p class="err">{esc(err)}</p><p><a href="/">Back</a></p>', status=409)
-    emit("", 303, "text/plain", ["Location: /"])
+    emit("", 303, "text/plain", [f"Location: {front_url(page_param())}"])
 
 
 def stop_page():
@@ -1881,9 +1915,10 @@ def delete_all_page():
     emit("", 303, "text/plain", ["Location: /"])
 
 
-def delete_button(job_id, hidden=False):
-    """`hidden`: shown only while the list is in edit mode (the Edit toggle)."""
-    return (f'<form{" class=del" if hidden else ""} method="post" action="/delete" style="margin:0" onsubmit="return confirm(&quot;Delete this song and its files?&quot;)"><input type="hidden" name="id" value="{esc(job_id)}">'
+def delete_button(job_id, hidden=False, from_page=1):
+    """`hidden`: shown only while the list is in edit mode (the Edit toggle). `from_page`: the page of the list to return to."""
+    back = f'<input type="hidden" name="page" value="{from_page}">' if from_page > 1 else ""
+    return (f'<form{" class=del" if hidden else ""} method="post" action="/delete" style="margin:0" onsubmit="return confirm(&quot;Delete this song and its files?&quot;)"><input type="hidden" name="id" value="{esc(job_id)}">{back}'
             '<button class="btn danger small" title="Remove this song from the list and delete its files">Delete</button></form>')
 
 
