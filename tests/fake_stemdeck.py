@@ -2,7 +2,11 @@
 """Fake StemDeck for offline tests: tests/fake_stemdeck.py <port>. Implements only the calls app/stemdeck.py makes.
 A job is "separating" for its first two polls, then done. The first upload named for song 888 ends in error (a retry works)."""
 import json, sys, uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+from server import Server  # noqa: E402  (it listens without looking up the host's name, which is slow on some Macs)
 
 JOBS = {}
 FAILED_ONCE = set()
@@ -61,4 +65,4 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    Server(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

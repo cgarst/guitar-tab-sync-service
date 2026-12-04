@@ -13,6 +13,7 @@ At start it fails the jobs a previous container left half-done and sweeps expire
 """
 import os
 import signal
+import socketserver
 import sys
 import threading
 import time
@@ -62,6 +63,12 @@ def parse_params(query, body="", content_type=""):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"   # on Windows this would let two servers share a port
+
+    def server_bind(self):
+        # HTTPServer's own looks up the host's name (socket.getfqdn) before it listens, which nothing here uses and which
+        # takes half a minute on a Mac whose reverse DNS does not answer.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Handler(BaseHTTPRequestHandler):

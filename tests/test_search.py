@@ -2,11 +2,14 @@
 """Offline tests for search-by-text: python3 tests/test_search.py
 A local server stands in for the source's search API, and commands run through tests/cgi_adapter.py (v_* vars)."""
 import json, os, subprocess, sys, tempfile, threading, unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "app"))
+from server import Server  # noqa: E402  (it listens without looking up the host's name, which is slow on some Macs)
+
 HITS = [{"songId": 320, "artist": "Johann Sebastian Bach", "title": "Bourre In E Minor", "tracks": []},
         {"songId": 321, "artist": "Johann Sebastian Bach", "title": "Bourre In E Minor (live)"}]
 SEEN = []
@@ -30,7 +33,7 @@ class Fake(BaseHTTPRequestHandler):
 class Search(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.srv = HTTPServer(("127.0.0.1", 0), Fake)
+        cls.srv = Server(("127.0.0.1", 0), Fake)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
     @classmethod

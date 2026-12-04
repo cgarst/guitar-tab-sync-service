@@ -3,7 +3,7 @@
 Commands run through tests/cgi_adapter.py (v_* parameters in the environment). A local server stands in for the source's
 search, and the fake upstream stands in for the sync."""
 import json, os, re, subprocess, sys, tempfile, threading, time, unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -15,7 +15,7 @@ import gpsync  # noqa: E402
 from test_progress import HEAD, DOWNLOAD  # noqa: E402
 
 SPEC = json.loads((ROOT / "app" / "openapi.json").read_text())
-from server import ROUTES  # noqa: E402
+from server import ROUTES, Server  # noqa: E402
 PAGES = {("GET", "/"), ("POST", "/get"), ("GET", "/get"), ("GET", "/job"), ("POST", "/delete"), ("POST", "/retry-stems"), ("POST", "/delete-all"), ("POST", "/stemdeck")}   # the HTML pages are not part of the API
 LINK = '</openapi.json>; rel="service-desc"; type="application/json"'
 SEARCH_LINK = '</opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"'
@@ -49,7 +49,7 @@ def pointer(doc, ptr):
 class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.srv = HTTPServer(("127.0.0.1", 0), Source)
+        cls.srv = Server(("127.0.0.1", 0), Source)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
     @classmethod
