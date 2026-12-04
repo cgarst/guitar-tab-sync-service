@@ -100,8 +100,12 @@ class Android(unittest.TestCase):
         first, second = self.begin("23063"), self.begin("23064")
         self.ended(first)
         self.ended(second)
-        turns = [line.split()[:3] for line in self.lines() if line.startswith(("start", "end"))]
-        self.assertEqual(turns, [["start", "run", first], ["end", "run", first], ["start", "run", second], ["end", "run", second]])
+        def turns():
+            return [line.split()[:3] for line in self.lines() if line.startswith(("start", "end"))]
+
+        # A job is done a moment before its process has ended.
+        self.assertTrue(wait_for(lambda: len(turns()) >= 4), self.lines())
+        self.assertEqual(turns(), [["start", "run", first], ["end", "run", first], ["start", "run", second], ["end", "run", second]])
 
     def test_a_running_job_stops(self):
         for sync in (SLEEPING_SYNC, CHATTY_SYNC):
