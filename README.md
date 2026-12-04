@@ -15,7 +15,7 @@ One job makes each of these files that it can:
 | Good | `<name>_synced.gp` | Guitar Pro file with embedded full band audio | |
 
 If a pack can't be made, the job logs a warning and keeps the other files. If stem separation fails, select **Retry** on
-the job page. On a CPU, separation takes minutes per song.
+the job page. On a CPU, separation takes minutes per song. To cancel a queued or running job, select **Stop**.
 
 ## Install the desktop app
 
@@ -98,6 +98,7 @@ address and token from **Integrations**. For Docker, add `token=<token>` to each
 | `GET` | `/api/get?q=<text>` | Start a job with a plain GET. |
 | `GET` | `/api/jobs` | List recent jobs. |
 | `GET` | `/api/job?id=<id>` | Get job status. Add `log=1` for the log. |
+| `POST` | `/api/job/stop?id=<id>` | Stop a queued or running job and delete the files it made. |
 | `DELETE` | `/api/job?id=<id>` | Delete a finished or failed job and its files. |
 | `GET` | `/api/job/file?id=<id>` | Download the main file. Add `name=<file>` for another. |
 | `POST` | `/api/job/stems?id=<id>` | Retry failed stem separation. |

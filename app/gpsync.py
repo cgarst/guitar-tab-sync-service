@@ -2,7 +2,7 @@
 """Request handlers and job runner for the Guitar Pro sync service.
 
 server.py serves HTTP and calls `dispatch(command, params, headers)` for each request. The commands (COMMANDS):
-    index | start | job | delete | retry-stems | delete-all | stemdeck | api-delete | api-retry-stems | api-create | api-list | api-job | api-file | api-search | health
+    index | start | job | stop | delete | retry-stems | delete-all | stemdeck | api-delete | api-stop | api-retry-stems | api-create | api-list | api-job | api-file | api-search | health
     | openapi | opensearch
 From a shell this file also runs the housekeeping and background commands:
     recover          fail jobs left unfinished by a previous container
@@ -230,8 +230,34 @@ def delete_job(job_id):
     if not job:
         return "No such job"
     if job["status"] in ("queued", "running"):
-        return "The job is still running; wait for it to finish."
+        return "The job is still running; stop it first."
     shutil.rmtree(JOBS / job["id"], ignore_errors=True)
+    return None
+
+
+STOP = "stop"          # a file in the job's folder: its runner is asked to stop
+STOP_WAIT = 15         # seconds a stop request waits for the runner
+
+
+def stop_requested(job_id):
+    return (JOBS / job_id / STOP).exists()
+
+
+def stop_job(job_id):
+    """Ask a queued or running job's runner to stop and wait a moment for it. Returns an error message, or None when the request
+    was made. A file carries the request, so it works the same on every system (Windows has no signal to send)."""
+    job = read_job(job_id)
+    if not job:
+        return "No such job"
+    if job["status"] not in ("queued", "running"):
+        return f"Job is {job['status']}; there is nothing to stop"
+    (JOBS / job["id"] / STOP).touch()
+    deadline = time.monotonic() + STOP_WAIT
+    while time.monotonic() < deadline:
+        job = read_job(job_id)
+        if not job or job["status"] not in ("queued", "running"):
+            break
+        time.sleep(0.1)
     return None
 
 
@@ -347,9 +373,13 @@ def stop_runners():
             platform_compat.kill_tree(proc)
 
 
-def run_child(cmd, cwd, log, env, timeout, on_tick=None):
-    """Run a job's process and wait for it. At the timeout it and everything it started are killed and TimeoutExpired is
-    raised. `on_tick` is called about twice a second while it runs."""
+class Stopped(Exception):
+    """Someone pressed Stop."""
+
+
+def run_child(cmd, cwd, log, env, timeout, on_tick=None, should_stop=None):
+    """Run a job's process and wait for it. At the timeout, or once `should_stop` answers true, it and everything it started are
+    killed and TimeoutExpired or Stopped is raised. `on_tick` is called about twice a second while it runs."""
     child = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
                              start_new_session=True)
 
@@ -367,10 +397,16 @@ def run_child(cmd, cwd, log, env, timeout, on_tick=None):
             except subprocess.TimeoutExpired:
                 if on_tick:
                     on_tick()
+                if should_stop and should_stop():
+                    raise Stopped()
                 if time.monotonic() > deadline:
                     raise subprocess.TimeoutExpired(cmd, timeout)
     finally:
         platform_compat.kill_tree(child)   # does nothing when it has already ended
+        try:
+            child.wait(timeout=10)   # gone before anyone removes its files
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def read_log(job_id):
@@ -464,6 +500,8 @@ def view(job):
         v["source_url"] = src
     if job.get("matched"):
         v["matched"] = job["matched"]
+    if job.get("stopped"):
+        v["stopped"] = job["stopped"]
     if job["status"] == "running":
         v["progress"] = progress_of(read_log(job["id"]))
     if job["status"] == "done" and job.get("purged"):
@@ -529,10 +567,15 @@ def run(job_id):
     env = {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1", **proxy_env()}
     with open(DATA / "sync.lock", "a+") as lock:
         while not platform_compat.try_lock(lock):  # queue behind any running sync
+            if stop_requested(job_id):
+                return finish_stopped(job)
             time.sleep(0.5)
+        if stop_requested(job_id):
+            platform_compat.unlock(lock)
+            return finish_stopped(job)
         job.update(status="running", started=now())
         write_job(job)
-        error = None
+        error, stopped = None, False
         # The child asks for the lock to be let go, by creating this file, once the downloads are done, so the minutes
         # spent in StemDeck do not hold up other jobs. It stops itself a little before the timeout so it can cancel its
         # StemDeck job.
@@ -549,12 +592,17 @@ def run(job_id):
         env.update(GPSYNC_LOCK_RELEASE=str(release.resolve()), GPSYNC_DEADLINE=str(time.time() + MPAK_TIMEOUT - 30))
         with open(d / "log.txt", "ab", buffering=0) as log:
             try:
-                rc = run_child(cmd, d / "out", log, env, MPAK_TIMEOUT, on_tick=let_go)
+                rc = run_child(cmd, d / "out", log, env, MPAK_TIMEOUT, on_tick=let_go,
+                               should_stop=lambda: stop_requested(job_id))
+            except Stopped:
+                rc, stopped = None, True
             except subprocess.TimeoutExpired:
                 rc, error = None, f"Timed out after {MPAK_TIMEOUT}s"
         release.unlink(missing_ok=True)
         if held[0]:
             platform_compat.unlock(lock)
+    if stopped:
+        return finish_stopped(job)
     text = read_log(job_id)
     info = parse_log(text)
     files = output_files(d / "out")
@@ -567,6 +615,60 @@ def run(job_id):
         lines = [l.strip() for l in text.splitlines() if l.strip()]
         job.update(status="failed", error=error or (lines[-1] if lines else f"exit code {rc}"))
     write_job(job)
+    (d / STOP).unlink(missing_ok=True)   # asked for too late: the job had already ended
+
+
+def finish_stopped(job):
+    """A stopped job: failed (so Retry and Delete apply, and API clients see an end), with every file it made removed. The record
+    and the log stay."""
+    d = JOBS / job["id"]
+    stemdeck_job = take_stemdeck_job(d / "out")
+    name = parse_log(read_log(job["id"]))["name"] or job.get("name")
+    remove_all_but(d / "out", set())
+    (d / "release-lock").unlink(missing_ok=True)
+    with open(d / "log.txt", "ab") as log:
+        log.write(b"\n--- Stopped ---\n")
+    job.update(status="failed", error="Stopped", stopped=True, finished=now(), name=name)
+    write_job(job)
+    (d / STOP).unlink(missing_ok=True)
+    cancel_stemdeck_job(stemdeck_job)   # last: a StemDeck that does not answer must not hold up the stop
+
+
+def remove_all_but(folder, keep):
+    """Delete everything in `folder` except the paths in `keep` and the folders that lead to them."""
+    for f in list(folder.iterdir()) if folder.is_dir() else ():
+        if f in keep:
+            continue
+        if f.is_dir() and not f.is_symlink():
+            if any(f in k.parents for k in keep):
+                remove_all_but(f, keep)
+            else:
+                shutil.rmtree(f, ignore_errors=True)
+        else:
+            try:
+                _while_busy(lambda: f.unlink(missing_ok=True))
+            except OSError:
+                pass
+
+
+def take_stemdeck_job(out):
+    """The ID of the separation a killed job left going in StemDeck, or None. mpak_job.py keeps it in work/ while it runs."""
+    try:
+        return (out / "work" / stemdeck_module.JOB_FILE).read_text().strip() or None
+    except OSError:
+        return None
+
+
+def cancel_stemdeck_job(job_id):
+    url = stemdeck_module.configured_url()
+    if not (job_id and url):
+        return
+    try:
+        client = stemdeck_module.StemDeck(url)
+    except stemdeck_module.StemDeckError:
+        return
+    client.cancel(job_id)
+    client.delete(job_id)
 
 
 def output_files(out_dir):
@@ -586,16 +688,38 @@ def run_stems(job_id):
     d = JOBS / job_id
     env = {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1",
            "GPSYNC_DEADLINE": str(time.time() + MPAK_TIMEOUT - 30)}
+    stopped = False
     with open(d / "log.txt", "ab", buffering=0) as log:
         log.write(b"\n--- Retrying the stems ---\n")
         try:
             run_child([PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--resume"], d / "out", log, env,
-                      MPAK_TIMEOUT)
+                      MPAK_TIMEOUT, should_stop=lambda: stop_requested(job_id))
+        except Stopped:
+            stopped = True
+            log.write(b"WARNING: stems skipped: Stopped\n")
         except subprocess.TimeoutExpired:
             log.write(f"WARNING: stems skipped: Timed out after {MPAK_TIMEOUT}s\n".encode())
+    stemdeck_job = None
+    if stopped:   # keep the earlier outputs and what another retry needs; remove what this one made
+        stemdeck_job = take_stemdeck_job(d / "out")
+        remove_all_but(d / "out", kept_for_retry(d / "out", job))
     files = output_files(d / "out")
     job.update(status="done", finished=now(), files=files, file=files[0] if files else job.get("file"), error=None)
     write_job(job)
+    (d / STOP).unlink(missing_ok=True)
+    cancel_stemdeck_job(stemdeck_job)
+
+
+def kept_for_retry(out, job):
+    """The files a done job had before "Retry stems": its outputs and the audio and tab in work/."""
+    keep = {out / n for n in job.get("files") or [job.get("file")] if n}
+    resume = out / "work" / "resume.json"
+    try:
+        st = json.loads(resume.read_text())
+        keep |= {resume, out / "work" / st["gp"], out / "work" / st["mix"]}
+    except (OSError, ValueError, KeyError):
+        pass
+    return keep
 
 
 def can_retry_stems(job):
@@ -614,6 +738,7 @@ def retry_stems(job_id):
             return "No such job"
         if not can_retry_stems(job):
             return "This job's stems cannot be retried" if job["status"] == "done" else f"Job is {job['status']}"
+        (JOBS / job["id"] / STOP).unlink(missing_ok=True)
         job.update(status="running", started=now(), finished=None)
         write_job(job)
     spawn_runner("stems", job_id)
@@ -705,6 +830,14 @@ def api_delete():
     if err:
         return api_error(404 if err == "No such job" else 409, err)
     emit({"deleted": param("id")}, headers=api_headers())
+
+
+def api_stop():
+    err = stop_job(param("id"))
+    if err:
+        return api_error(404 if err == "No such job" else 409, err)
+    v = view(read_job(param("id")))
+    emit(v, 202 if v["status"] in ("queued", "running") else 200, headers=api_headers())
 
 
 def api_retry_stems():
@@ -858,7 +991,7 @@ li>span:first-child{min-width:0;overflow-wrap:anywhere}
 .pill{display:inline-flex;align-items:center;gap:6px;font-size:.875rem;font-weight:600;text-transform:capitalize;color:var(--fg)}
 .pill::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--dot)}
 #stemdeck .pill{text-transform:none}
-.s-done{--dot:var(--ok)}.s-failed{--dot:var(--err)}.s-running{--dot:var(--run)}.s-queued{--dot:var(--wait)}
+.s-done{--dot:var(--ok)}.s-failed{--dot:var(--err)}.s-running{--dot:var(--run)}.s-queued,.s-stopped{--dot:var(--wait)}
 .meta-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin:0;color:var(--mute);font-size:.875rem;font-variant-numeric:tabular-nums}
 progress{display:block;width:100%;height:6px;margin:16px 0;appearance:none;border:0;border-radius:3px;overflow:hidden;background:var(--line);color:var(--run)}
 progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress-value{background:var(--run)}progress::-moz-progress-bar{background:var(--run)}
@@ -898,7 +1031,7 @@ THEME_BAR = (
 DESKTOP_JS = r"""<script>(function(){
 document.addEventListener('submit',function(e){var f=e.target;if(!f.dataset.confirm&&!/confirm\(/.test(f.getAttribute('onsubmit')||''))return;
 f.dataset.confirm='1';f.removeAttribute('onsubmit');f.onsubmit=null;if(f.dataset.armed)return;e.preventDefault();
-var b=f.querySelector('button'),t=b.textContent;f.dataset.armed='1';b.textContent='Press again to delete';
+var b=f.querySelector('button'),t=b.textContent;f.dataset.armed='1';b.textContent='Press again to confirm';
 setTimeout(function(){delete f.dataset.armed;b.textContent=t},4000)},true);})()</script>"""
 
 
@@ -1114,6 +1247,10 @@ def page(title, body, refresh=0, status=200, stemdeck=None):
          status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
 
 
+def shown_status(job):
+    return "stopped" if job.get("stopped") else job["status"]
+
+
 def pill(status):
     return f'<span class="pill s-{esc(status)}">{esc(status)}</span>'
 
@@ -1133,7 +1270,7 @@ def index():
     rows = "".join(
         f'<li><span><a href="/job?id={esc(j["id"])}">{esc(view(j)["name"] or "Song " + j["song"])}</a>'
         f'</span>'
-        f'<span class="row-end">{pill(j["status"])} <span class="meta">{esc(fmt_duration(view(j)["duration_seconds"]))}</span>'
+        f'<span class="row-end">{pill(shown_status(j))} <span class="meta">{esc(fmt_duration(view(j)["duration_seconds"]))}</span>'
         f'{"" if j["status"] in ("queued", "running") else delete_button(j["id"], hidden=True)}</span></li>'
         for j in all_jobs()[:10])
     delete_all = ('<form class="del" method="post" action="/delete-all" style="margin:0 0 8px" '
@@ -1205,6 +1342,12 @@ def delete_page():
     emit("", 303, "text/plain", ["Location: /"])
 
 
+def stop_page():
+    """The Stop button. A job that ended in the meantime just shows its page."""
+    stop_job(param("id"))
+    emit("", 303, "text/plain", [f"Location: /job?id={param('id')}" if read_job(param("id")) else "Location: /"])
+
+
 def delete_all_page():
     """Delete every finished or failed job (running and queued ones stay) and delete their files."""
     for j in all_jobs():
@@ -1217,6 +1360,13 @@ def delete_button(job_id, hidden=False):
     """`hidden`: shown only while the list is in edit mode (the Edit toggle)."""
     return (f'<form{" class=del" if hidden else ""} method="post" action="/delete" style="margin:0" onsubmit="return confirm(&quot;Delete this song and its files?&quot;)"><input type="hidden" name="id" value="{esc(job_id)}">'
             '<button class="btn danger small" title="Remove this song from the list and delete its files">Delete</button></form>')
+
+
+def stop_button(job):
+    retrying = (JOBS / job["id"] / "out" / "work" / "resume.json").is_file() and job.get("files")
+    ask = "Stop retrying the stems?" if retrying else "Stop this job and delete the files it made?"
+    return (f'<form method="post" action="/stop" style="margin:0" onsubmit="return confirm(&quot;{ask}&quot;)">'
+            f'<input type="hidden" name="id" value="{esc(job["id"])}"><button class="btn alt small">Stop</button></form>')
 
 
 def retry_button(job):
@@ -1234,7 +1384,7 @@ def job_page():
     v = view(job)
     active = v["status"] in ("queued", "running")
     parts = ['<p class="back"><a href="/">&larr; All jobs</a></p>', f'<h1>{esc(v["name"] or "Song " + v["song"])}</h1>',
-             f'<p class="meta-row">{pill(v["status"])}']
+             f'<p class="meta-row">{pill(shown_status(v))}']
     if v["status"] == "running":
         parts.append(f'<span>step {v["step"]} of {v["steps"]}</span>')
         pr = v.get("progress")
@@ -1275,14 +1425,18 @@ def job_page():
                 info += '<p class="meta"><a href="/">Set up or open StemDeck</a>, then press Retry here.</p>'
             rows.append(f'<div class="file t-{o["tier"]}">{info}</div>{action}</div>')
         parts.append('<h2>Files</h2><div class="files">' + "".join(rows) + "</div>")
-    if v["status"] == "failed":
+    if v.get("stopped"):
+        parts.append('<p class="warn">The job was stopped and its files were deleted.</p>')
+    elif v["status"] == "failed":
         parts.append(f'<p class="err">{esc(v["error"])}</p>')
     log = read_log(job["id"]).strip()
     parts.append('<div class="loghead"><h2>Log</h2><button type="button" class="copy" id="copylog">Copy</button></div>')
     parts.append(f'<pre id="log">{esc(log) or "(no output yet)"}</pre>')
     parts.append(f'<p class="meta">Job {esc(v["id"])} &middot; created {esc(v["created"])} &middot; '
                  f'<a href="{esc(v["status_url"])}">JSON</a></p>')
-    if not active:
+    if active:
+        parts.append(f'<div class="actions end">{stop_button(job)}</div>')
+    else:
         retry = retry_button(job) if v["status"] == "failed" else ""
         parts.append(f'<div class="actions end">{retry}{delete_button(job["id"])}</div>')
     # While the job runs the page fetches itself and swaps the changed parts in place (no reload, so no flash). The log starts at
@@ -1306,7 +1460,7 @@ if(t){var n=new DOMParser().parseFromString(t,'text/html').getElementById('live'
 if(n){var l=log(),s=l?state(l):null,done=n.dataset.active!=='1';
 var a=live.children,b=n.children;
 if(a.length!==b.length){live.innerHTML=n.innerHTML;place(log(),s)}
-else for(var i=0;i<b.length;i++)if(a[i].outerHTML!==b[i].outerHTML){var isLog=a[i].id==='log';a[i].replaceWith(b[i].cloneNode(true));if(isLog)place(log(),s)}
+else for(var i=0;i<b.length;i++)if(a[i].outerHTML!==b[i].outerHTML&&!a[i].querySelector('[data-armed]')){var isLog=a[i].id==='log';a[i].replaceWith(b[i].cloneNode(true));if(isLog)place(log(),s)}
 live.dataset.active=n.dataset.active;
 if(done)return}}
 setTimeout(poll,3000)}).catch(function(){setTimeout(poll,3000)})}
@@ -1315,7 +1469,7 @@ setTimeout(poll,3000)})();</script>"""
 
 
 COMMANDS = {
-    "index": index, "start": start, "job": job_page, "delete": delete_page, "retry-stems": retry_stems_page, "delete-all": delete_all_page, "stemdeck": stemdeck_page, "api-delete": api_delete, "api-retry-stems": api_retry_stems,
+    "index": index, "start": start, "job": job_page, "stop": stop_page, "delete": delete_page, "retry-stems": retry_stems_page, "delete-all": delete_all_page, "stemdeck": stemdeck_page, "api-delete": api_delete, "api-stop": api_stop, "api-retry-stems": api_retry_stems,
     "api-create": api_create, "api-list": api_list, "api-job": api_job, "api-file": api_file, "api-search": api_search,
     "health": health, "openapi": openapi, "opensearch": opensearch,
 }

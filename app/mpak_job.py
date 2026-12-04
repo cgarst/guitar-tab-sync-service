@@ -33,7 +33,7 @@ sys.path.append(str(UPSTREAM))
 
 import mpak  # noqa: E402
 import sources  # noqa: E402
-from stemdeck import ALL_STEMS, StemDeck, StemDeckError, configured_url, mix_format_for  # noqa: E402
+from stemdeck import ALL_STEMS, JOB_FILE, StemDeck, StemDeckError, configured_url, mix_format_for  # noqa: E402
 
 STEPS = 4
 
@@ -154,6 +154,7 @@ def separate(stemdeck, mix_path, work, deadline):
     job_id = None
     try:
         job_id = stemdeck.submit(mix_path, ALL_STEMS)
+        (work / JOB_FILE).write_text(job_id)
         print(f"  StemDeck job {job_id}", flush=True)
         last = [None]
 
@@ -179,8 +180,10 @@ def separate(stemdeck, mix_path, work, deadline):
         if job_id:
             stemdeck.cancel(job_id)
             stemdeck.delete(job_id)
+            (work / JOB_FILE).unlink(missing_ok=True)
         raise
     stemdeck.delete(job_id)
+    (work / JOB_FILE).unlink(missing_ok=True)
     return stems
 
 

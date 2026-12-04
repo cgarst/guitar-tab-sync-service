@@ -26,6 +26,7 @@ FINISHED = {"done", "error", "cancelled", "stopped"}
 ACCEPTED_EXTS = {"mp3", "wav", "flac", "mp4", "m4a", "ogg", "opus"}
 LOSSLESS_EXTS = {"wav", "flac"}
 POLL_SECONDS = 1.0
+JOB_FILE = "stemdeck-job"   # in a job's work folder: the separation to cancel if the job is stopped
 MAX_POLL_FAILURES = 5
 
 
