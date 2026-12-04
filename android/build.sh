@@ -2,7 +2,7 @@
 # Build the Android app: android/build.sh [gradle option ...]
 # A debug APK, or a signed release one when ANDROID_KEYSTORE_FILE, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS (and
 # ANDROID_KEY_PASSWORD, if it differs) are set. -PversionName=... and -PversionCode=... number it.
-# Needs the Android SDK with NDK 27.2.12479018, JDK 21 (JAVA_HOME), Python 3.14 (BUILD_PYTHON) and Rust with the
+# Needs the Android SDK with NDK 27.2.12479018, JDK 21 (JAVA_HOME), Python 3.13 (BUILD_PYTHON) and Rust with the
 # aarch64-linux-android target.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)

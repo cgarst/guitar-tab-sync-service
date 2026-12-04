@@ -39,10 +39,13 @@ android {
 
 chaquopy {
     defaultConfig {
-        version = "3.14"
-        buildPython(System.getenv("BUILD_PYTHON") ?: "python3.14")
-        // What the downloader needs (its requirements.txt), without yt-dlp's extras, which have no Android builds.
+        // 3.13 is the newest Python that Chaquopy has a NumPy build for.
+        version = "3.13"
+        buildPython(System.getenv("BUILD_PYTHON") ?: "python3.13")
+        // What the downloader needs (its requirements.txt), without yt-dlp's extras, which have no Android builds, and
+        // NumPy, for the app.
         pip {
+            install("numpy==1.26.2")
             install("requests==2.34.2")
             install("certifi")
             install("yt-dlp==2026.11.23")

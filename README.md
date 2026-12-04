@@ -189,7 +189,7 @@ tools, the script opens their installer; run the script again afterward. For sig
 android/build.sh
 ```
 
-It needs the Android SDK with NDK 27.2.12479018, JDK 21 (`JAVA_HOME`), Python 3.14 (`BUILD_PYTHON` or `python3.14`), and
+It needs the Android SDK with NDK 27.2.12479018, JDK 21 (`JAVA_HOME`), Python 3.13 (`BUILD_PYTHON` or `python3.13`), and
 Rust with the `aarch64-linux-android` target. It makes a debug APK, or a signed release APK when the signing variables in
 [`android/build.sh`](android/build.sh) are set.
 
