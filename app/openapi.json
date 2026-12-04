@@ -740,12 +740,13 @@
             "best",
             "stems",
             "backing",
+            "band",
             "gp",
             "lite"
           ],
           "default": "best"
         },
-        "description": "Which file `file`, `file_url` and `open_url` name: `best` (the best the job made), `stems` (Music Pack with stems), `backing` (Music Pack with full band and backing), `gp` (Guitar Pro file) or `lite` (Music Pack with the tab and YouTube sync points, no audio files). Starting a job with `lite` makes only that file and downloads no audio; with any other value the job makes every file it can. A finished job without the chosen file is reported as `failed`, with the reason in `error`."
+        "description": "Which file `file`, `file_url` and `open_url` name: `best` (the highest level the job made), `stems` (Music Pack with stems), `backing` (Music Pack with full band and backing), `band` (Music Pack with full band), `gp` (Guitar Pro file) or `lite` (Music Pack with the tab and YouTube sync points, no audio files). Starting a job with `lite` makes only that file and downloads no audio; with any other value the job makes every file it can. A finished job without the chosen file is reported as `failed`, with the reason in `error`."
       }
     },
     "responses": {
@@ -871,6 +872,7 @@
               "best",
               "stems",
               "backing",
+              "band",
               "gp",
               "lite"
             ],
@@ -993,7 +995,7 @@
           },
           "lite": {
             "type": "boolean",
-            "description": "A lite download: only the lite Music Pack is made."
+            "description": "A Level 1 download: only the Level 1 Music Pack is made."
           },
           "stopped": {
             "type": "boolean",
@@ -1053,17 +1055,18 @@
           },
           "outputs": {
             "type": "array",
-            "description": "When the job is done: the four outputs in lite, good, better, best order. An output that could not be made has `available: false` and a `reason`.",
+            "description": "When the job is done: the five outputs in level order, 1 to 5. An output that could not be made has `available: false` and a `reason`.",
             "items": {
               "type": "object",
               "properties": {
-                "tier": {
-                  "type": "string",
+                "level": {
+                  "type": "integer",
                   "enum": [
-                    "lite",
-                    "good",
-                    "better",
-                    "best"
+                    1,
+                    2,
+                    3,
+                    4,
+                    5
                   ]
                 },
                 "title": {
@@ -1101,6 +1104,7 @@
               "best",
               "stems",
               "backing",
+              "band",
               "gp",
               "lite"
             ],

@@ -6,10 +6,11 @@ Unlike sync.py, which writes a single *_synced.gp with the audio embedded, this 
 the plain tab, the untrimmed YouTube audio and the source's own bar times. It runs the downloader's `sync.py --raw`
 (needs a release that has the flag) and imports its other functions rather than re-implementing them.
 
-It makes every output that applies: the Guitar Pro file, a pack of the full band and the source's backing video (two
-recordings, each with its own sync), and a pack with the six stems. A missing StemDeck or backing video skips that pack.
-Every job also makes a lite pack: the tab, and each of the source's videos as a YouTube recording with its own sync, with no
-audio files. With `--lite` that is all a job makes, in two steps (1 tab and sync points, 2 pack): nothing is downloaded from
+It makes every output that applies: the Guitar Pro file, a pack of the full band, a pack of the full band and the source's
+backing video (two recordings, each with its own sync), and a pack with the six stems. A missing StemDeck or backing video
+skips that pack.
+Every job also makes a lite pack (Level 1 to people): the tab, and each of the source's videos as a YouTube recording with
+its own sync, with no audio files. With `--lite` that is all a job makes, in two steps (1 tab and sync points, 2 pack): nothing is downloaded from
 YouTube, and neither ffmpeg nor StemDeck is used.
 With `--resume` (the "Make stems" button) it runs steps 3 and 4 from the files a job without stems left in work/.
 Steps (printed as [n/4]; parsed by gpsync.py):
@@ -183,7 +184,7 @@ def build_lite_pack(out, *, title, artist, gp_path, video_id, points, revision_i
     manifest = mpak.build_manifest(title=title, artist=artist, score_path=gp_path, mix_path=None, stems=[], video_id=video_id,
                                    sync_bytes=sync_bytes, origin=score_origin(), videos=videos)
     mpak.write_mpak(out, manifest, sync_bytes, gp_path, None, [], videos=videos)
-    print(f"  Lite pack: {1 + len(videos)} YouTube recording(s)", flush=True)
+    print(f"  Level 1 pack: {1 + len(videos)} YouTube recording(s)", flush=True)
 
 
 def lite_job(song_id):
@@ -223,7 +224,7 @@ def lite_job(song_id):
     except Exception as e:
         sys.exit(f"ERROR: Could not fetch the tab: {e}")
     check_points(gp_path, mix["points"])
-    step(2, "Packing the lite .mpak...", LITE_STEPS)
+    step(2, "Packing the Level 1 .mpak...", LITE_STEPS)
     out = Path(f"{base} (lite).mpak")
     build_lite_pack(out, title=title, artist=artist, gp_path=gp_path, video_id=mix["videoId"], points=mix["points"],
                     revision_id=revision_id, categories=categories, meta=meta)
@@ -391,7 +392,7 @@ def main():
         build_lite_pack(lite_out, title=title, artist=artist, gp_path=gp_path, video_id=video_id, points=points,
                         revision_id=revision_id, categories=data.get("categories", {}), meta=data)
     except Exception as e:
-        print(f"  WARNING: could not make the lite pack: {e}", flush=True)
+        print(f"  WARNING: could not make the Level 1 pack: {e}", flush=True)
     backing_entry = choose_backing(data.get("categories", {}).get("backing", []), data)
 
     want_band = True
@@ -435,6 +436,7 @@ def main():
 
     if stems:
         pack(Path(f"{base} (stems).mpak"), stems, None)
+    pack(Path(f"{base} (full band).mpak"), [], None)
     if backing_path:
         backing = (backing_path, backing_entry["videoId"],
                    mpak.json_bytes(mpak.build_sync(backing_entry["points"], backing_entry["videoId"], revision_id, "backing")),

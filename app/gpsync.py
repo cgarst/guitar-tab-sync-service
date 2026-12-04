@@ -59,7 +59,7 @@ DESKTOP = os.environ.get("GPSYNC_DESKTOP") == "1"
 ID_RE = re.compile(r"^\d{1,9}-[0-9a-f]{6}$")
 STEPS = 4   # mpak_job.py prints [n/4]
 LITE_STEPS = 2   # and [n/2] for a lite download
-LITE_SKIPPED = "skipped in a lite download"   # why a lite job lacks the other outputs
+LITE_SKIPPED = "skipped in a Level 1 download"   # why a lite job lacks the other outputs
 
 
 # --------------------------------------------------------------------------- #
@@ -74,11 +74,13 @@ def download_label(name):
     """A download button's text: the file type, not the file name."""
     ext = name.rsplit(".", 1)[-1].upper() if "." in name else ""
     if ext == "MPAK" and "(lite)" in name:
-        return "Lite MPAK"
+        return "Level 1 MPAK"
     if ext == "MPAK" and "(stems)" in name:
         return "MPAK with Stems"
     if ext == "MPAK" and "(full band + backing)" in name:
         return "MPAK with Full Band + Backing"
+    if ext == "MPAK" and "(full band)" in name:
+        return "MPAK with Full Band"
     return ext or name
 
 
@@ -477,19 +479,21 @@ def progress_of(text):
             "percent": float(pct[0]) if pct else None}
 
 
-TIERS = (  # an `all` job's outputs, worst to best: (tier, title, what it is, file-name marker)
-    ("lite", "Lite", "Music Pack with YouTube sync that needs a connection to play", "(lite).mpak"),
-    ("good", "Good", "Guitar Pro file with the full band audio embedded", "_synced.gp"),
-    ("better", "Better", "Music Pack with the full band and backing as two recordings", "(full band + backing).mpak"),
-    ("best", "Best", "Music Pack with the stems separated by StemDeck", "(stems).mpak"),
+LEVELS = (  # an `all` job's outputs, worst to best: (level, what it is, kind, file-name marker)
+    (1, "Music Pack with YouTube sync that needs a connection to play", "MPAK with YouTube Only", "(lite).mpak"),
+    (2, "Guitar Pro file with the full band audio embedded", "GP", "_synced.gp"),
+    (3, "Music Pack with the full band audio embedded", "MPAK with Full Band", "(full band).mpak"),
+    (4, "Music Pack with the full band and backing as two recordings", "MPAK with Full Band + Backing", "(full band + backing).mpak"),
+    (5, "Music Pack with the stems separated by StemDeck", "MPAK with Stems", "(stems).mpak"),
 )
+KINDS = {level: kind for level, _, kind, _ in LEVELS}
 
 
-# What a caller may ask for with `output`: value -> (tier, name). "best" is the default: the best one the job made.
-OUTPUTS = {"stems": ("best", "Music Pack with stems"), "backing": ("better", "Music Pack with full band and backing"),
-           "gp": ("good", "Guitar Pro file"), "lite": ("lite", "Lite Music Pack")}
+# What a caller may ask for with `output`: value -> (level, name). "best" is the default: the highest level the job made.
+OUTPUTS = {"stems": (5, "Music Pack with stems"), "backing": (4, "Music Pack with full band and backing"),
+           "band": (3, "Music Pack with full band"), "gp": (2, "Guitar Pro file"), "lite": (1, "Level 1 Music Pack")}
 DEFAULT_OUTPUT = "best"
-OUTPUT_ERROR = "output must be best, stems, backing, gp or lite."
+OUTPUT_ERROR = "output must be best, stems, backing, band, gp or lite."
 
 
 def requested_output():
@@ -499,20 +503,20 @@ def requested_output():
 
 
 def skip_reasons(text):
-    """Why an `all` job left an output out, from its log: {tier: reason}."""
+    """Why an `all` job left an output out, from its log: {level: reason}."""
     why = {}
     m = re.findall(r"stems skipped: ([^\n]*)", text)
     if m:
-        why["best"] = m[-1].strip()   # the latest: a retry adds a newer one
+        why[5] = m[-1].strip()   # the latest: a retry adds a newer one
     m = re.search(r"WARNING: (no backing video[^\n]*|backing audio download failed[^\n]*)", text)
     if m:
-        why["better"] = m.group(1).strip().rstrip(".")
+        why[4] = m.group(1).strip().rstrip(".")
     m = re.search(r"WARNING: could not make the Guitar Pro file: ([^\n]*)", text)
     if m:
-        why["good"] = m.group(1).strip()
-    m = re.search(r"WARNING: could not make the lite pack: ([^\n]*)", text)
+        why[2] = m.group(1).strip()
+    m = re.search(r"WARNING: could not make the (?:Level 1|lite) pack: ([^\n]*)", text)
     if m:
-        why["lite"] = m.group(1).strip()
+        why[1] = m.group(1).strip()
     return why
 
 
@@ -577,22 +581,22 @@ def view(job, output=DEFAULT_OUTPUT):
         v.update(file=job.get("file"), file_url=file_url, audio=job.get("audio", True))
         # Every file of the job; the first is the main one (`file`, `file_url`).
         v["files"] = [{"name": n, "file_url": url_of(n, i == 0)} for i, n in enumerate(names)]
-        # The three outputs in good/better/best order, each available or not, with the reason when it is not.
+        # The outputs in level order, each available or not, with the reason when it is not.
         why = skip_reasons(read_log(job["id"]))
         by_name = {f["name"]: f for f in v["files"]}
         v["outputs"] = []
-        for tier, title, what, marker in TIERS:
+        for level, what, _, marker in LEVELS:
             f = next((f for n, f in by_name.items() if n.endswith(marker)), None)
-            o = {"tier": tier, "title": title, "description": what, "available": bool(f)}
+            o = {"level": level, "title": f"Level {level}", "description": what, "available": bool(f)}
             if f:
                 o.update(name=f["name"], file_url=f["file_url"])
             else:
-                o["reason"] = why.get(tier) or (LITE_SKIPPED if job.get("lite") else "not made")
+                o["reason"] = why.get(level) or (LITE_SKIPPED if job.get("lite") else "not made")
             v["outputs"].append(o)
         v["can_retry_stems"] = can_retry_stems(job)
         if output != DEFAULT_OUTPUT:
-            tier, label = OUTPUTS[output]
-            chosen = next(o for o in v["outputs"] if o["tier"] == tier)
+            level, label = OUTPUTS[output]
+            chosen = next(o for o in v["outputs"] if o["level"] == level)
             if not chosen["available"]:
                 del v["file"], v["file_url"]
                 v.update(status="failed", error=f"No {label}: {chosen['reason']}")
@@ -747,7 +751,8 @@ def output_files(out_dir):
     """Every output that applies, best first (the first is the main file)."""
     lite = sorted(p.name for p in out_dir.glob("*(lite).mpak"))   # last: it is never the main file of a full job
     packs = [p for p in out_dir.glob("*.mpak") if p.name not in lite]
-    rank = lambda p: (0 if "(stems)" in p.name else 1, p.name)
+    markers = [marker for _, _, _, marker in reversed(LEVELS)]
+    rank = lambda p: (next((i for i, m in enumerate(markers) if p.name.endswith(m)), len(markers)), p.name)
     return [p.name for p in sorted(packs, key=rank)] + [p.name for p in sorted(out_dir.glob("*_synced.gp"))] + lite
 
 
@@ -814,7 +819,7 @@ def run_add_lite(job_id):
     env = {**{k: v for k, v in os.environ.items() if k != "AUTH_TOKEN"}, "PYTHONUNBUFFERED": "1", **proxy_env()}
     rc, error = None, None
     with open(d / "log.txt", "ab", buffering=0) as log:
-        log.write(b"\n--- Making the lite pack ---\n")
+        log.write(b"\n--- Making the Level 1 pack ---\n")
         try:
             rc = run_child([PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"], "--lite"],
                            d / "out", log, env, MPAK_TIMEOUT, should_stop=lambda: stop_requested(job_id))
@@ -824,7 +829,7 @@ def run_add_lite(job_id):
             error = f"Timed out after {MPAK_TIMEOUT}s"
         if rc != 0:
             lines = [l.strip() for l in read_log(job_id).splitlines() if l.strip()]
-            log.write(f"WARNING: could not make the lite pack: {error or lines[-1]}\n".encode())
+            log.write(f"WARNING: could not make the Level 1 pack: {error or lines[-1]}\n".encode())
     shutil.rmtree(d / "out" / "work-lite", ignore_errors=True)
     end_adding_lite(job, rc == 0)
     (d / STOP).unlink(missing_ok=True)
@@ -994,7 +999,7 @@ def api_file():
         return api_error(410, "The files of this job were deleted; start the song again")
     name = param("name") or job.get("file", "")
     if output != DEFAULT_OUTPUT and not param("name"):
-        marker = next(marker for tier, _, _, marker in TIERS if tier == OUTPUTS[output][0])
+        marker = next(marker for level, _, _, marker in LEVELS if level == OUTPUTS[output][0])
         name = next((n for n in job.get("files") or [job.get("file", "")] if n.endswith(marker)), None)
         if not name:
             return api_error(404, f"This job has no {OUTPUTS[output][1]}")
@@ -1305,7 +1310,7 @@ def download_button(lite=False, alt=False):
     lite download. The main button comes first, so Enter in the form presses it."""
     cls = ' class="btn alt"' if alt else ""
     flag = ' name="lite" value="1"'
-    return (f'<div class="split"><button{cls}{flag if lite else ""}>{"Lite download" if lite else "Download"}</button>'
+    return (f'<div class="split"><button{cls}{flag if lite else ""}>{"Level 1 download" if lite else "Download"}</button>'
             '<details class="more"><summary aria-label="More download options" title="More download options"></summary>'
             '<div class="menu"><button name="no_stems" value="1">Skip Stems<span>The Guitar Pro file and Music Packs, without stems.</span></button>'
             f'<button{flag}>Skip Audio + Stems<span>Tab and YouTube sync only.</span></button></div></details></div>')
@@ -1345,7 +1350,7 @@ def integration_dialog():
         ("url-headless", "Headless, first result", headless,
          "Starts a job for the first search result without asking, and returns the job as JSON. When the job is done, "
          "its file_url downloads the file chosen here. If the job could not make that file, it reports a failure.",
-         [("Best available", headless)] + [(label, f"{headless}&output={value}") for value, (_, label) in OUTPUTS.items()]),
+         [("Highest level available", headless)] + [(label, f"{headless}&output={value}") for value, (_, label) in OUTPUTS.items()]),
     ]
     rows = ""
     for key, name, path, note, choices in entries:
@@ -1489,7 +1494,7 @@ def stemdeck_version():
 def index():
     rows = "".join(
         f'<li><span><a href="/job?id={esc(j["id"])}">{esc(view(j)["name"] or "Song " + j["song"])}</a>'
-        f'{" <span class=meta>Lite</span>" if j.get("lite") else ""}</span>'
+        f'{" <span class=meta>Level 1</span>" if j.get("lite") else ""}</span>'
         f'<span class="row-end">{pill(shown_status(j))} <span class="meta">{esc(fmt_duration(view(j)["duration_seconds"]))}</span>'
         f'{"" if j["status"] in ("queued", "running") else delete_button(j["id"], hidden=True)}</span></li>'
         for j in all_jobs()[:10])
@@ -1548,7 +1553,7 @@ def start():
 
 
 def retry_stems_page():
-    """The "Make stems" button of the Best output: separate and pack on the same job."""
+    """The "Make stems" button of the Level 5 output: separate and pack on the same job."""
     err = retry_stems(param("id"))
     if err and err != "No such job":
         return page("Tab Sync Service", f'<p class="err">{esc(err)}</p><p><a href="/">Back</a></p>', status=409)
@@ -1585,7 +1590,7 @@ def delete_button(job_id, hidden=False):
 
 def stop_button(job):
     retrying = (JOBS / job["id"] / "out" / "work" / "resume.json").is_file() and job.get("files")
-    ask = ("Stop making the lite pack?" if job.get("adding_lite") else
+    ask = ("Stop making the Level 1 pack?" if job.get("adding_lite") else
            "Stop making the stems?" if retrying else "Stop this job and delete the files it made?")
     return (f'<form method="post" action="/stop" style="margin:0" onsubmit="return confirm(&quot;{ask}&quot;)">'
             f'<input type="hidden" name="id" value="{esc(job["id"])}"><button class="btn alt small">Stop</button></form>')
@@ -1646,41 +1651,41 @@ def job_page():
     if v["status"] == "done" and v.get("purged"):
         parts.append('<p class="warn">The files were deleted to free space. Start the song again to get them.</p>')
     elif v["status"] == "done":
-        # Good, better, best. One filled button per screen: Open in when it is set, otherwise the best file.
+        # Level 1 to 5. One filled button per screen: Open in when it is set, otherwise the best file.
         outputs = list(v["outputs"])
         if v.get("open_url"):
             parts.append(f'<div class="actions"><a class="btn" href="{esc(v["open_url"])}">{esc(OPEN_LABEL)}</a></div>')
-        primary = None if v.get("open_url") else next((o["tier"] for o in reversed(outputs) if o["available"]), None)
+        primary = None if v.get("open_url") else next((o["level"] for o in reversed(outputs) if o["available"]), None)
         rows = []
         for o in outputs:
-            kind = {"lite": "MPAK with YouTube Only", "best": "MPAK with Stems", "better": "MPAK with Full Band + Backing", "good": "GP"}[o["tier"]]
+            kind = KINDS[o["level"]]
             size = file_size(job["id"], o["name"]) if o["available"] else ""
             info = f'<div class="info"><h3>{esc(o["title"])}<span class="kind">{esc(kind)}{size}</span></h3><p class="meta">{esc(o["description"])}</p>'
             if o["available"]:
-                cls = "btn" if o["tier"] == primary else "btn alt"
+                cls = "btn" if o["level"] == primary else "btn alt"
                 action = f'<a class="{cls}" href="{esc(o["file_url"])}" aria-label="Download {esc(kind)}">Download</a>'
             else:
                 # The button says where the file stands; a line of text is added only when there is a cause to tell.
                 if o["reason"] not in ("not made", LITE_SKIPPED):
                     info += f'<p class="meta">{esc(o["reason"][:1].upper() + o["reason"][1:])}</p>'
                 if v.get("lite"):
-                    action = again_button(job, "Download", "Start the full download, which makes Good, Better and Best")
-                elif o["tier"] == "lite":   # a job from before there were lite packs
-                    action = again_button(job, "Make Lite", "Make the lite pack as a new job", lite=True)
-                elif o["tier"] == "best" and v.get("can_retry_stems"):
+                    action = again_button(job, "Download", "Start the full download, which makes Levels 2 to 5")
+                elif o["level"] == 1:   # a job from before there were lite packs
+                    action = again_button(job, "Make Level 1", "Make the Level 1 pack as a new job", lite=True)
+                elif o["level"] == 5 and v.get("can_retry_stems"):
                     action = (f'<form method="post" action="/retry-stems" style="margin:0"><input type="hidden" name="id" value="{esc(job["id"])}">'
                               '<button class="btn alt" title="Separate the stems and pack them">Make stems</button></form>')
                 else:
                     action = '<button type="button" class="btn alt" disabled>Not made</button>'
-            if o["tier"] == "best" and not o["available"] and DESKTOP and stemdeck_manager.enabled() and not stemdeck_version():
+            if o["level"] == 5 and not o["available"] and DESKTOP and stemdeck_manager.enabled() and not stemdeck_version():
                 info += '<p class="meta"><a href="/">Set up or open StemDeck</a>, then press Make stems here.</p>'
-            rows.append(f'<div class="file t-{o["tier"]}">{info}</div>{action}</div>')
+            rows.append(f'<div class="file level-{o["level"]}">{info}</div>{action}</div>')
         parts.append('<h2>Files</h2><div class="files">' + "".join(rows) + "</div>")
     lite = early_lite(job)
     if lite:
-        _, title, what, _ = TIERS[0]
-        parts.append(f'<h2>Files</h2><div class="files"><div class="file t-lite"><div class="info"><h3>{title}<span class="kind">MPAK with YouTube Only{file_size(job["id"], lite)}</span></h3>'
-                     f'<p class="meta">{what}</p></div><a class="btn" href="{esc(job_file_url(job["id"], lite))}" aria-label="Download Lite MPAK">Download</a></div></div>')
+        level, what, kind, _ = LEVELS[0]
+        parts.append(f'<h2>Files</h2><div class="files"><div class="file level-{level}"><div class="info"><h3>Level {level}<span class="kind">{kind}{file_size(job["id"], lite)}</span></h3>'
+                     f'<p class="meta">{what}</p></div><a class="btn" href="{esc(job_file_url(job["id"], lite))}" aria-label="Download {kind}">Download</a></div></div>')
     if v.get("stopped"):
         parts.append('<p class="warn">The job was stopped and its files were deleted.</p>')
     elif v["status"] == "failed":

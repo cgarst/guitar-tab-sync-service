@@ -81,7 +81,7 @@ class MpakJob(Base):
     def test_everything_that_applies(self):
         p, out = self.job("23063", SOURCE_URL="https://tabs.example.test")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(self.names(out), ["Fake Artist - Song 23063 (full band + backing).mpak",
+        self.assertEqual(self.names(out), ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (full band).mpak",
                                            "Fake Artist - Song 23063 (lite).mpak", "Fake Artist - Song 23063 (stems).mpak", "Fake Artist - Song 23063_synced.gp"])
         self.assertFalse((out / "work").exists(), "temp files are cleaned up")
         self.assertIn("[4/4]", p.stdout)
@@ -139,6 +139,17 @@ class MpakJob(Base):
         self.assertEqual(hashlib.sha256(z.read(src["path"])).hexdigest(), src["sha256"])
         self.validate_against_spec(pack)
 
+    def test_full_band_pack_has_only_the_mix(self):
+        p, out = self.job("23063")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        pack = out / "Fake Artist - Song 23063 (full band).mpak"
+        z = zipfile.ZipFile(pack)
+        (mix,) = json.loads(z.read("manifest.json"))["recordings"]
+        self.assertNotIn("stems", mix)
+        self.assertEqual([s["type"] for s in mix["sources"]], ["file", "youtube"])
+        self.assertEqual([n for n in z.namelist() if n.startswith("audio/")], [mix["sources"][0]["path"]])
+        self.validate_against_spec(pack)
+
     def validate_against_spec(self, pack):
         node = shutil.which("node")
         cli = spec_cli() if node else None
@@ -152,7 +163,7 @@ class MpakJob(Base):
         p, out = self.job("23063", STEMDECK_URL="")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("stems skipped", p.stdout)
-        self.assertEqual(self.names(out), ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (lite).mpak", "Fake Artist - Song 23063_synced.gp"])
+        self.assertEqual(self.names(out), ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (full band).mpak", "Fake Artist - Song 23063 (lite).mpak", "Fake Artist - Song 23063_synced.gp"])
 
     def test_stemdeck_turned_off_skips_the_stems(self):
         p, out = self.job("23063", STEMDECK_ENABLED="0")
@@ -164,7 +175,7 @@ class MpakJob(Base):
         p, out = self.job("23063", STEMDECK_URL=f"http://127.0.0.1:{free_port()}")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("not answering", p.stdout)
-        self.assertEqual(self.names(out), ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (lite).mpak", "Fake Artist - Song 23063_synced.gp", "work"],
+        self.assertEqual(self.names(out), ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (full band).mpak", "Fake Artist - Song 23063 (lite).mpak", "Fake Artist - Song 23063_synced.gp", "work"],
                          "the audio is kept so the stems can be retried")
 
     def test_backing_is_the_one_without_the_default_track(self):
@@ -178,13 +189,13 @@ class MpakJob(Base):
         p, out = self.job("556")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("no backing video", p.stdout)
-        self.assertEqual(self.names(out), ["Fake Artist - Song 556 (lite).mpak", "Fake Artist - Song 556 (stems).mpak", "Fake Artist - Song 556_synced.gp"])
+        self.assertEqual(self.names(out), ["Fake Artist - Song 556 (full band).mpak", "Fake Artist - Song 556 (lite).mpak", "Fake Artist - Song 556 (stems).mpak", "Fake Artist - Song 556_synced.gp"])
 
     def test_a_failed_separation_keeps_the_other_outputs(self):
         p, out = self.job("888")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("separation blew up (out of memory)", p.stdout, "StemDeck's error_detail names the cause")
-        self.assertEqual(self.names(out), ["Fake Artist - Song 888 (full band + backing).mpak", "Fake Artist - Song 888 (lite).mpak", "Fake Artist - Song 888_synced.gp", "work"])
+        self.assertEqual(self.names(out), ["Fake Artist - Song 888 (full band + backing).mpak", "Fake Artist - Song 888 (full band).mpak", "Fake Artist - Song 888 (lite).mpak", "Fake Artist - Song 888_synced.gp", "work"])
         self.assertTrue((out / "work" / "resume.json").is_file(), "the audio is kept for a retry")
 
     def test_resume_separates_and_packs_again_from_the_kept_audio(self):
@@ -195,7 +206,7 @@ class MpakJob(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("[3/4]", r.stdout)
         self.assertIn("[4/4]", r.stdout)
-        self.assertEqual(self.names(out), ["Fake Artist - Song 888 (full band + backing).mpak", "Fake Artist - Song 888 (lite).mpak",
+        self.assertEqual(self.names(out), ["Fake Artist - Song 888 (full band + backing).mpak", "Fake Artist - Song 888 (full band).mpak", "Fake Artist - Song 888 (lite).mpak",
                                            "Fake Artist - Song 888 (stems).mpak",
                                            "Fake Artist - Song 888_synced.gp"], "the stems pack is added and the temp files are gone")
         m = json.loads(zipfile.ZipFile(out / "Fake Artist - Song 888 (stems).mpak").read("manifest.json"))
@@ -219,7 +230,7 @@ class MpakJob(Base):
         p, out = self.job("778", GPSYNC_RETRY_PAUSE="0")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("trying again (2/3)", p.stdout)
-        self.assertEqual(len(list(out.glob("*.mpak"))), 3)
+        self.assertEqual(len(list(out.glob("*.mpak"))), 4)
 
 
 class MpakJobRaw(Base):
@@ -232,7 +243,7 @@ class MpakJobRaw(Base):
         p, out = self.raw_job("23063")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(sorted(x.name for x in out.iterdir()),
-                         ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (lite).mpak",
+                         ["Fake Artist - Song 23063 (full band + backing).mpak", "Fake Artist - Song 23063 (full band).mpak", "Fake Artist - Song 23063 (lite).mpak",
                           "Fake Artist - Song 23063 (stems).mpak", "Fake Artist - Song 23063_synced.gp"])
         self.assertEqual((out / "Fake Artist - Song 23063_synced.gp").read_bytes(), b"PK\x03\x04synced-by-upstream")
         self.assertIn("[4/4]", p.stdout)
@@ -257,7 +268,7 @@ class MpakJobRaw(Base):
     def test_no_backing_video_skips_that_pack(self):
         p, out = self.raw_job("556")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(len(list(out.glob("*.mpak"))), 2)
+        self.assertEqual(len(list(out.glob("*.mpak"))), 3)
 
     def test_no_audio_from_upstream_fails_the_job(self):
         p, out = self.raw_job("777")
@@ -329,7 +340,7 @@ class GpsyncRunner(Base):
         return out.split("\n\n", 1)[-1]
 
     BEST_FIRST = ["Fake Artist - Song 23063 (stems).mpak", "Fake Artist - Song 23063 (full band + backing).mpak",
-                  "Fake Artist - Song 23063_synced.gp", "Fake Artist - Song 23063 (lite).mpak"]
+                  "Fake Artist - Song 23063 (full band).mpak", "Fake Artist - Song 23063_synced.gp", "Fake Artist - Song 23063 (lite).mpak"]
 
     def test_done_and_lock_released_during_stem_wait(self):
         data, job_id, proc = self.run_job("23063")
@@ -354,26 +365,26 @@ class GpsyncRunner(Base):
         self.assertEqual(job["files"], self.BEST_FIRST, "every output, best first")
         self.assertEqual(job["file"], self.BEST_FIRST[0])
 
-    def test_job_view_lists_the_outputs_good_better_best(self):
+    def test_job_view_lists_the_outputs_by_level(self):
         data, job_id, proc = self.run_job("23063")
         proc.wait(timeout=60)
         v = json.loads(self.view(data, job_id))
         self.assertNotIn("kind", v)
         self.assertEqual([f["name"] for f in v["files"]], self.BEST_FIRST)
         self.assertNotIn("name=", v["files"][0]["file_url"])
-        self.assertIn("name=Fake%20Artist%20-%20Song%2023063_synced.gp", v["files"][2]["file_url"])
-        self.assertEqual([(o["tier"], o["available"]) for o in v["outputs"]], [("lite", True), ("good", True), ("better", True), ("best", True)])
+        self.assertIn("name=Fake%20Artist%20-%20Song%2023063_synced.gp", v["files"][3]["file_url"])
+        self.assertEqual([(o["level"], o["available"]) for o in v["outputs"]], [(1, True), (2, True), (3, True), (4, True), (5, True)])
 
     def test_job_shows_unavailable_stems_with_the_reason(self):
         data, job_id, proc = self.run_job("23063", STEMDECK_URL="")
         proc.wait(timeout=60)
         v = json.loads(self.view(data, job_id))
-        self.assertEqual([(o["tier"], o["available"]) for o in v["outputs"]], [("lite", True), ("good", True), ("better", True), ("best", False)])
-        self.assertIn("not configured or is turned off", v["outputs"][3]["reason"])
+        self.assertEqual([(o["level"], o["available"]) for o in v["outputs"]], [(1, True), (2, True), (3, True), (4, True), (5, False)])
+        self.assertIn("not configured or is turned off", v["outputs"][4]["reason"])
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
-        self.assertRegex(page, r'<h3>Good<span class="kind">GP &middot; [\d.]+ KB</span></h3>')
+        self.assertRegex(page, r'<h3>Level 2<span class="kind">GP &middot; [\d.]+ KB</span></h3>')
         self.assertNotIn('aria-label="Download MPAK with Stems"', page, "an output that was not made has no download button")
-        self.assertLess(page.index("MPAK with Full Band + Backing"), page.index("MPAK with Stems"), "listed good, better, best")
+        self.assertLess(page.index("MPAK with Full Band + Backing"), page.index("MPAK with Stems"), "listed in level order")
         self.assertIn("StemDeck is not configured or is turned off", page)
         self.assertIn("disabled>Not made</button>", page)
         self.assertNotIn("Not made:", page)
@@ -395,9 +406,9 @@ class GpsyncRunner(Base):
         proc.wait(timeout=60)
         env = {**os.environ, "DATA_DIR": str(data), "PUBLIC_BASE_URL": "http://h"}
         v = json.loads(self.view(data, job_id))
-        self.assertEqual((v["status"], v["can_retry_stems"], [(o["tier"], o["available"]) for o in v["outputs"]]),
-                         ("done", True, [("lite", True), ("good", True), ("better", True), ("best", False)]))
-        self.assertIn("out of memory", v["outputs"][3]["reason"])
+        self.assertEqual((v["status"], v["can_retry_stems"], [(o["level"], o["available"]) for o in v["outputs"]]),
+                         ("done", True, [(1, True), (2, True), (3, True), (4, True), (5, False)]))
+        self.assertIn("out of memory", v["outputs"][4]["reason"])
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
         self.assertIn('action="/retry-stems"', page)
         self.assertIn(f'name="id" value="{job_id}"', page)
@@ -411,10 +422,9 @@ class GpsyncRunner(Base):
                 break
             time.sleep(0.1)
         self.assertEqual(job["status"], "done")
-        self.assertEqual(job["files"], ["Fake Artist - Song 888 (stems).mpak", "Fake Artist - Song 888 (full band + backing).mpak",
-                                        "Fake Artist - Song 888_synced.gp", "Fake Artist - Song 888 (lite).mpak"])
+        self.assertEqual(job["files"], ["Fake Artist - Song 888 (stems).mpak", "Fake Artist - Song 888 (full band + backing).mpak", "Fake Artist - Song 888 (full band).mpak", "Fake Artist - Song 888_synced.gp", "Fake Artist - Song 888 (lite).mpak"])
         v = json.loads(self.view(data, job_id))
-        self.assertEqual([(o["tier"], o["available"]) for o in v["outputs"]], [("lite", True), ("good", True), ("better", True), ("best", True)])
+        self.assertEqual([(o["level"], o["available"]) for o in v["outputs"]], [(1, True), (2, True), (3, True), (4, True), (5, True)])
         self.assertFalse(v["can_retry_stems"])
         self.assertNotIn('action="/retry-stems"', self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}"))
 
@@ -440,13 +450,13 @@ class GpsyncRunner(Base):
         job = self.read(data, job_id)
         self.assertEqual((job["status"], job["files"]), ("done", ["Fake Artist - Song 23063 (lite).mpak"]), job.get("error"))
         v = json.loads(self.view(data, job_id))
-        self.assertEqual((v["lite"], v["steps"], [o["tier"] for o in v["outputs"] if o["available"]]), (True, 2, ["lite"]))
+        self.assertEqual((v["lite"], v["steps"], [o["level"] for o in v["outputs"] if o["available"]]), (True, 2, [1]))
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
         self.assertIn(">Download</button>", page)
         self.assertNotIn(">Full download<", page)
         self.assertRegex(page, r"MPAK with YouTube Only &middot; [\d.]+ (KB|MB|GB)<", "each file shows its size")
         self.assertIn("MPAK with Stems", page, "the other outputs are listed too")
-        self.assertNotIn("skipped in a lite download", page, "the button says it")
+        self.assertNotIn("skipped in a Level 1 download", page, "the button says it")
         self.assertNotIn('aria-label="Download MPAK with Stems"', page)
         # A full request starts a job of its own; a lite one gets this job.
         env = {"UPSTREAM_PYTHON": sys.executable, "UPSTREAM_DIR": str(FAKE_UP)}
@@ -500,7 +510,7 @@ class GpsyncRunner(Base):
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
         name = "Fake Artist - Song 23063 (lite).mpak"
         self.assertEqual(self.read(data, job_id)["status"], "running")
-        self.assertIn('aria-label="Download Lite MPAK"', page)
+        self.assertIn('aria-label="Download MPAK with YouTube Only"', page)
         env = {**os.environ, "DATA_DIR": str(data), "v_id": job_id, "v_name": name}
         out = subprocess.run([sys.executable, str(ROOT / "tests" / "cgi_adapter.py"), "api-file"], capture_output=True, env=env).stdout
         self.assertTrue(out.split(b"\n\n", 1)[1].startswith(b"PK"))
@@ -512,7 +522,7 @@ class GpsyncRunner(Base):
         job = self.read(data, job_id)
         job["files"] = [n for n in job["files"] if "(lite)" not in n]
         (data / "jobs" / job_id / "job.json").write_text(json.dumps(job))
-        self.assertIn(">Make Lite<", self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}"))
+        self.assertIn(">Make Level 1<", self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}"))
 
     def test_a_job_that_skips_stems_never_serves_a_request_for_them(self):
         data, job_id, proc = self.run_job("23063")
