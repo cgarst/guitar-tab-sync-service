@@ -20,7 +20,7 @@ The same service runs as an app, without Docker. Download the alpha from this re
   SHA-256, and kept in the app's own folder, apart from any StemDeck of your own. Its port is found automatically.
   Its window stays up while it installs and sets up, then moves out of view (hidden on macOS, minimized on Windows);
   **Show StemDeck** brings it back.
-- The front page has the address to add to MajesticTab as a search provider. It works while the app is open.
+- **Integrations**, at the foot of every page, has the addresses to give another app. They work while the app is open.
 - Quitting the app stops running jobs. StemDeck stays open until you quit it.
 
 Settings are in `settings.json` (`~/Library/Application Support/net.zathu.tabsync/` on macOS,
@@ -202,7 +202,8 @@ the size of the audio. The first run also downloads the model.
 
 `GET /get?q=<song id, URL or search text>` starts a job and opens its page; search text shows results to pick from.
 The page at `/` has one box, the recent jobs, and an Edit button for deleting jobs. The page at `/job?id=<id>` shows
-live status and, when done, a download button for each file and the Open in link.
+live status and, when done, a download button for each file and the Open in link. **Integrations**, at the foot of
+every page, shows the addresses to give another app: the web UI, and the headless one that takes the first search result.
 
 ## Using it with MajesticTab
 

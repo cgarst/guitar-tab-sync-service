@@ -88,19 +88,13 @@ class Desktop(unittest.TestCase):
         p.stdin.close()
         p.wait(timeout=20)
 
-    def test_desktop_pages_offer_the_majestictab_address(self):
-        def front(**extra):
-            p = self.start(AUTH_TOKEN="sekret", PUBLIC_BASE_URL=f"http://127.0.0.1:{self.port}", **extra)
-            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?token=sekret", timeout=10) as r:
-                text = r.read().decode()
-            p.stdin.close()
-            p.wait(timeout=20)
-            return text
-
-        self.assertIn(f'data-copy="http://127.0.0.1:{self.port}/api/get?q=$s&amp;token=sekret"', front(GPSYNC_DESKTOP="1"))
-        plain = front(GPSYNC_DESKTOP="")
-        self.assertNotIn("data-copy", plain)
-        self.assertNotIn("Press again", plain)
+    def test_the_integrations_dialog_carries_the_token(self):
+        self.start(AUTH_TOKEN="sekret", PUBLIC_BASE_URL=f"http://127.0.0.1:{self.port}", GPSYNC_DESKTOP="1")
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?token=sekret", timeout=10) as r:
+            text = r.read().decode()
+        self.assertIn(f'value="http://127.0.0.1:{self.port}/api/get?q=$s&amp;first=1&amp;token=sekret"', text)
+        self.assertIn(">Integrations</button>", text)
+        self.assertNotIn("<h2>MajesticTab</h2>", text)
 
 
 if __name__ == "__main__":

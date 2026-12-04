@@ -777,6 +777,7 @@ button.linkish:hover{color:var(--fg);background:none}
 dialog{width:min(520px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:20px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:var(--r-lg)}
 dialog::backdrop{background:rgba(0,0,0,.5)}
 dialog h2{margin:0;font-size:1.125rem;color:var(--fg)}dialog .files{margin:16px 0}dialog form{justify-content:flex-end;margin:0}
+.url{display:flex;gap:8px;flex:1 1 100%}.url input{font:.8125rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 :root{--bg:#f4f4f4;--surface:#fff;--fg:#2b2b2b;--mute:#5c5c5c;--line:#dcdcdc;--hover:#ebebeb;
 --accent:#ad4b14;--accent-hover:#94400f;--on-accent:#fff;--focus:#ad4b14;--link:#ad4b14;
 --ok:#2f8a55;--err:#b04a3f;--run:#3b78c4;--wait:#707070;
@@ -882,14 +883,12 @@ THEME_BAR = (
 
 
 # The desktop app's web view does not show confirm() dialogs on every system, so a form that asks for confirmation is
-# confirmed by pressing its button a second time instead. Also the "Copy" button of the MajesticTab address.
+# confirmed by pressing its button a second time instead.
 DESKTOP_JS = r"""<script>(function(){
 document.addEventListener('submit',function(e){var f=e.target;if(!f.dataset.confirm&&!/confirm\(/.test(f.getAttribute('onsubmit')||''))return;
 f.dataset.confirm='1';f.removeAttribute('onsubmit');f.onsubmit=null;if(f.dataset.armed)return;e.preventDefault();
 var b=f.querySelector('button'),t=b.textContent;f.dataset.armed='1';b.textContent='Press again to delete';
-setTimeout(function(){delete f.dataset.armed;b.textContent=t},4000)},true);
-document.addEventListener('click',function(e){var b=e.target.closest('[data-copy]');if(!b)return;
-navigator.clipboard.writeText(b.dataset.copy).then(function(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy'},1500)})})})()</script>"""
+setTimeout(function(){delete f.dataset.armed;b.textContent=t},4000)},true);})()</script>"""
 
 
 def _stemdeck_button(action, label, primary=False, confirm=""):
@@ -971,18 +970,33 @@ def stemdeck_page():
     emit("", 303, "text/plain", ["Location: /"])
 
 
-def majestictab_section():
-    """Desktop only: the address to add to MajesticTab as a search provider."""
-    address = public_url("/api/get?q=$s") + (f"&token={quote(AUTH_TOKEN, safe='')}" if AUTH_TOKEN else "")
-    return ('<h2>MajesticTab</h2><div class="files"><div class="file"><div class="info"><h3>Search provider address</h3>'
-            '<p class="meta">Add it in MajesticTab under Settings, Search providers. It contains your access token and works while '
-            'this app is open.</p></div>'
-            f'<button type="button" class="btn alt" data-copy="{esc(address)}">Copy</button></div></div>')
-
-
 def upstream_release():
     marker = UPSTREAM / ".release"
     return marker.read_text().strip() if marker.exists() else None
+
+
+def integration_url(path):
+    """An address for another app to call with its search text in place of `$s`. It carries the access token, if one is set."""
+    return public_url(path) + (f"&token={quote(AUTH_TOKEN, safe='')}" if AUTH_TOKEN else "")
+
+
+def integration_dialog():
+    """The footer's "Integrations" modal: the addresses to give to another app."""
+    entries = [  # (id, name, path, what it does)
+        ("url-web", "Web UI", "/get?q=$s",
+         "Opens this service in the browser. Search text lists the results to pick from; a song ID or URL starts its job."),
+        ("url-headless", "Headless, first result", "/api/get?q=$s&first=1",
+         "Starts a job for the first search result without asking, and returns the job as JSON."),
+    ]
+    rows = "".join(
+        f'<div class="file"><div class="info"><h3 id="{key}-name">{name}</h3><p class="meta">{note}</p></div>'
+        f'<div class="url"><input id="{key}" readonly value="{esc(integration_url(path))}" aria-labelledby="{key}-name">'
+        f'<button type="button" class="btn alt" data-copy-from="{key}">Copy</button></div></div>'
+        for key, name, path, note in entries)
+    token = " They contain your access token." if AUTH_TOKEN else ""
+    return ('<dialog id="urls" aria-labelledby="urls-title"><h2 id="urls-title">Integrations</h2>'
+            f'<p class="meta">Replace <code>$s</code> with the search text.{token}</p>'
+            f'<div class="files">{rows}</div><form method="dialog"><button class="btn alt small">Close</button></form></dialog>')
 
 
 def open_source_dialog(stemdeck=None):
@@ -1007,18 +1021,28 @@ def open_source_dialog(stemdeck=None):
             f'<div class="files">{rows}</div><form method="dialog"><button class="btn alt small">Close</button></form></dialog>')
 
 
-# Opens the "Open source" modal; a click on the backdrop closes it (Escape and the Close button work by themselves).
-OSS_JS = """<script>(function(){var d=document.getElementById('oss');
-document.getElementById('oss-open').onclick=function(){d.showModal()};
+# Opens the footer's modals; a click on the backdrop closes one (Escape and the Close button work by themselves). Copy uses
+# execCommand where there is no clipboard API (a page served over plain HTTP from another machine).
+DIALOG_JS = """<script>(function(){[].forEach.call(document.querySelectorAll('[data-dialog]'),function(b){
+var d=document.getElementById(b.dataset.dialog);b.onclick=function(){d.showModal()};
 d.addEventListener('click',function(e){if(e.target!==d)return;var r=d.getBoundingClientRect();
-if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()})})()</script>"""
+if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()})});
+document.addEventListener('click',function(e){var b=e.target.closest('[data-copy-from]');if(!b)return;
+var i=document.getElementById(b.dataset.copyFrom);
+function ok(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy'},1500)}
+function old(){i.select();try{document.execCommand('copy')&&ok()}catch(x){}}
+if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(i.value).then(ok,old);else old()})})()</script>"""
+
+
+def footer_link(dialog, label):
+    return f'<button type="button" class="linkish" data-dialog="{dialog}" aria-haspopup="dialog">{label}</button>'
 
 
 def page(title, body, refresh=0, status=200, stemdeck=None):
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     emit(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>{meta}
-{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot"><button type="button" class="linkish" id="oss-open" aria-haspopup="dialog">Open source</button>{GH_LINK}</footer>{open_source_dialog(stemdeck)}</main>{THEME_JS}{OSS_JS}{DESKTOP_JS if DESKTOP else ""}</body></html>""",
+{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{footer_link("urls", "Integrations")}{footer_link("oss", "Open source")}{GH_LINK}</footer>{integration_dialog()}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{DESKTOP_JS if DESKTOP else ""}</body></html>""",
          status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
 
 
@@ -1061,13 +1085,12 @@ def index():
     card = ""
     if DESKTOP and stemdeck_manager.enabled() and not STEMS_OFF:
         stems_note, card = "", stemdeck_section(sd)   # the desktop app manages StemDeck: a card under the box, not a warning
-    extra = majestictab_section() if DESKTOP else ""
     page("Tab Sync Service", f"""
 <h1>Tab Sync Service</h1><p class="sub">Tab, full band and backing audio, and stems.</p>
 {stems_note}<form method="post" action="/get">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
 <button>Download</button></form>
-{card}{recent}{extra}""" + (STEMDECK_POLL_JS if DESKTOP and stemdeck_manager.enabled() else ""), stemdeck=sd)
+{card}{recent}""" + (STEMDECK_POLL_JS if DESKTOP and stemdeck_manager.enabled() else ""), stemdeck=sd)
 
 
 def results_page(query):
