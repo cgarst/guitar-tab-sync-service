@@ -30,14 +30,16 @@ log is `server.log` in `~/Library/Application Support/net.zathu.tabsync/` or `%L
 
 ### Building it
 
-Needs Python 3.12 or newer, Node 22 and Rust.
+Needs Python 3.12 or newer, Node 22 and Rust. Run the script for the system you are on; neither cross-compiles.
 
 ```sh
-cd desktop && npm ci
-python3 fetch_runtime.py   # downloads Python, Deno and the downloader; builds ffmpeg on macOS
-python3 smoke.py           # checks what was assembled
-python3 build.py           # .dmg or NSIS installer under src-tauri/target/release/bundle/
+scripts/build-macos.sh     # on a Mac: a .dmg for its architecture
+scripts/build-windows.sh   # on x64 Windows, in Git Bash: an NSIS installer
 ```
+
+The installer is under `desktop/src-tauri/target/release/bundle/`. Both accept `--version X.Y.Z`. Each one installs the
+Node packages, assembles the bundled runtime (`desktop/fetch_runtime.py` downloads Python, Deno and the downloader, and
+builds ffmpeg on macOS), checks it (`desktop/smoke.py`) and builds the installer (`desktop/build.py`).
 
 On macOS, `build.py` signs with a Developer ID and notarizes when `desktop/.env` (git-ignored) or the environment has the
 settings listed at the top of that file. `.github/workflows/alpha.yml` builds on every push to `main` that touches the app and
