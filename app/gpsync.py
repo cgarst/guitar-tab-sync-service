@@ -319,16 +319,17 @@ def code_version():
 _create_lock = threading.Lock()
 
 
-def create_job(song, force=False, matched=None, name=None, lite=False):
+def create_job(song, force=False, matched=None, name=None, lite=False, no_stems=False):
     """Return (job, created). Reuses a queued/running job, or a done one made by the current code, for the same song. A lite
     job never stands in for a full one; a done full job serves a lite request, and has the lite pack added to it first when
     it has none made by the current code (`created` is then true: work was started).
+    A job told to skip stems never serves a request that wants them.
     Serialized, so two requests for the same song at once start one job."""
     with _create_lock:
-        return _create_job(song, force, matched, name, lite)
+        return _create_job(song, force, matched, name, lite, no_stems)
 
 
-def _create_job(song, force, matched, name=None, lite=False):
+def _create_job(song, force, matched, name=None, lite=False, no_stems=False):
     version = code_version()
     if not force:
         for j in all_jobs():
@@ -339,6 +340,8 @@ def _create_job(song, force, matched, name=None, lite=False):
                 if j.get("lite"):
                     if not lite:
                         continue
+                elif j.get("no_stems") and not (lite or no_stems):
+                    continue
                 elif lite and not (j["status"] == "done" and any(n.endswith("(lite).mpak") for n in j.get("files") or [])):
                     continue
                 return j, False
@@ -355,6 +358,8 @@ def _create_job(song, force, matched, name=None, lite=False):
     job = {"id": job_id, "song": song, "status": "queued", "created": now(), "code": version}
     if lite:
         job["lite"] = True
+    elif no_stems:
+        job["no_stems"] = True
     if name:
         job["name"] = name  # a retry keeps the failed job's "artist - title" until the new log has its own
     if matched:
@@ -654,7 +659,8 @@ def run(job_id):
                 platform_compat.unlock(lock)
                 held[0] = False
 
-        cmd = [PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"], *(["--lite"] if lite else [])]
+        cmd = [PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--song", job["song"], *(["--lite"] if lite else []),
+               *(["--no-stems"] if job.get("no_stems") else [])]
         env.update(GPSYNC_LOCK_RELEASE=str(release.resolve()), GPSYNC_DEADLINE=str(time.time() + MPAK_TIMEOUT - 30))
         with open(d / "log.txt", "ab", buffering=0) as log:
             try:
@@ -853,6 +859,7 @@ def retry_stems(job_id):
         if not can_retry_stems(job):
             return "Stems cannot be made for this job" if job["status"] == "done" else f"Job is {job['status']}"
         (JOBS / job["id"] / STOP).unlink(missing_ok=True)
+        job.pop("no_stems", None)   # stems are wanted after all
         job.update(status="running", started=now(), finished=None)
         write_job(job)
     spawn_runner("stems", job_id)
@@ -899,7 +906,8 @@ def start_from_params():
     old = read_job(param("retry"))   # set by the Retry button: the failed job this one replaces
     name = old.get("name") if old and old["status"] == "failed" and old["song"] == song else None
     lite = param("output") == "lite" or param("lite") == "1"
-    job, created = create_job(song, force=param("force") in ("1", "true"), matched=matched, name=name, lite=lite)
+    job, created = create_job(song, force=param("force") in ("1", "true"), matched=matched, name=name, lite=lite,
+                              no_stems=param("no_stems") == "1")
     return job, created, None
 
 
@@ -1292,19 +1300,15 @@ if(n!=='start'&&n!=='open'&&n!=='wait')return;e.preventDefault();
 if(n==='wait'){var mine=++run;need='start';wait();watch(mine)}else ask(n);d.showModal()})})()</script>"""
 
 
-LITE_NOTE = "Tab and YouTube sync only. No audio files or stems."
-
-
 def download_button(lite=False, alt=False):
-    """A search result's submit button with an arrow that opens the other kind of download. `lite` swaps which is which. The main button
-    comes first, so Enter in the form presses it."""
+    """A search result's submit button with an arrow that offers to skip parts of the download. `lite` makes the main button a
+    lite download. The main button comes first, so Enter in the form presses it."""
     cls = ' class="btn alt"' if alt else ""
     flag = ' name="lite" value="1"'
-    label, other = ("Lite download", "Download") if lite else ("Download", "Lite download")
-    note = "The Guitar Pro file and Music Packs, with audio." if lite else LITE_NOTE
-    return (f'<div class="split"><button{cls}{flag if lite else ""}>{label}</button>'
+    return (f'<div class="split"><button{cls}{flag if lite else ""}>{"Lite download" if lite else "Download"}</button>'
             '<details class="more"><summary aria-label="More download options" title="More download options"></summary>'
-            f'<div class="menu"><button{"" if lite else flag}>{other}<span>{note}</span></button></div></details></div>')
+            '<div class="menu"><button name="no_stems" value="1">Skip Stems<span>The Guitar Pro file and Music Packs, without stems.</span></button>'
+            f'<button{flag}>Skip Audio + Stems<span>Tab and YouTube sync only.</span></button></div></details></div>')
 
 
 # Closes a download menu on Escape or a click elsewhere (it opens and works without this).
@@ -1592,7 +1596,8 @@ def retry_button(job):
     this one."""
     return (f'<form method="post" action="/get" style="margin:0"><input type="hidden" name="song" value="{esc(job["song"])}">'
             f'<input type="hidden" name="retry" value="{esc(job["id"])}">'
-            + ('<input type="hidden" name="lite" value="1">' if job.get("lite") else "") +
+            + ('<input type="hidden" name="lite" value="1">' if job.get("lite") else "")
+            + ('<input type="hidden" name="no_stems" value="1">' if job.get("no_stems") else "") +
             '<button class="btn small" title="Start this song again as a new job">Retry</button></form>')
 
 

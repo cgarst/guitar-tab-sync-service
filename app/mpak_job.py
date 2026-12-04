@@ -349,6 +349,7 @@ def main():
     ap.add_argument("--song")
     ap.add_argument("--resume", action="store_true", help="run the separation and packing again from the kept files")
     ap.add_argument("--lite", action="store_true", help="make only the lite pack: tab and YouTube sync, no audio")
+    ap.add_argument("--no-stems", action="store_true", help="do not separate stems")
     args = ap.parse_args()
     deadline = float(os.environ["GPSYNC_DEADLINE"]) if os.environ.get("GPSYNC_DEADLINE") else None
     if args.resume:
@@ -360,12 +361,13 @@ def main():
         return lite_job(song_id)
 
     # Stems are used whenever StemDeck is there; without it (or when it fails) that output is skipped.
-    want_stems, stemdeck = True, None
-    try:
-        stemdeck = check_stemdeck(configured_url())
-    except StemDeckError as e:
-        print(f"WARNING: stems skipped: {e}", flush=True)
-        want_stems = False
+    want_stems, stemdeck = not args.no_stems, None
+    if want_stems:
+        try:
+            stemdeck = check_stemdeck(configured_url())
+        except StemDeckError as e:
+            print(f"WARNING: stems skipped: {e}", flush=True)
+            want_stems = False
 
     import sync
 

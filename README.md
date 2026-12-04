@@ -19,8 +19,8 @@ If a pack can't be made, the job logs a warning and keeps the other files. To ma
 select **Make stems** on its job page. On a CPU, separation takes minutes per song. To cancel a queued or running job,
 select **Stop**.
 
-To get only the lite pack, search for the song, open the arrow next to **Download** on a result, and select
-**Lite download**. It downloads no audio and
+To leave out the stems, search for the song, open the arrow next to **Download** on a result, and select
+**Skip Stems**. To get only the lite pack, select **Skip Audio + Stems**. It downloads no audio and
 makes no stems, and it doesn't wait for other jobs. Playing a lite pack needs a reader that plays YouTube sources, and a
 connection. If the song already has a finished full download, the lite pack is added to it. For the other files, select **Download** next to one on the job page. A full download offers its lite pack as soon as it has
 the tab and sync points, before the audio and stems are ready.

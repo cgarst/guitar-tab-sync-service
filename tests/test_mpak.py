@@ -514,6 +514,23 @@ class GpsyncRunner(Base):
         (data / "jobs" / job_id / "job.json").write_text(json.dumps(job))
         self.assertIn(">Make Lite<", self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}"))
 
+    def test_a_job_that_skips_stems_never_serves_a_request_for_them(self):
+        data, job_id, proc = self.run_job("23063")
+        proc.wait(timeout=60)
+        env = self.env(DATA_DIR=str(data), UPSTREAM_PYTHON=sys.executable, UPSTREAM_DIR=str(FAKE_UP))
+        code = ("import gpsync; gpsync.spawn_runner=lambda *a: None; "
+                "j, _ = gpsync.create_job('23063', force=True, no_stems=True); print(j['id']); "
+                "print(gpsync.create_job('23063', no_stems=True)[0]['id']); print(gpsync.create_job('23063')[0]['id'])")
+        p = subprocess.run([sys.executable, "-c", code], cwd=APP, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        skipping, again, full = p.stdout.split()
+        self.assertEqual(again, skipping)
+        self.assertNotEqual(full, skipping)
+        subprocess.run([sys.executable, str(APP / "gpsync.py"), "run", skipping], env=env, timeout=60, check=True)
+        job = self.read(data, skipping)
+        self.assertEqual(job["status"], "done", job.get("error"))
+        self.assertFalse([n for n in job["files"] if "(stems)" in n])
+
     def test_failed_job_reports_last_log_line(self):
         data, job_id, proc = self.run_job("777", GPSYNC_RETRY_PAUSE="0")
         proc.wait(timeout=60)
