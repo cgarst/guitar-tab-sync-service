@@ -10,7 +10,7 @@ One job makes each of these files that it can:
 
 | Tier | File | Contents | Needs |
 |---|---|---|---|
-| Best | `<name> (stems).mpak` | Tab, full audio, and six stems (vocals, drums, bass, guitar, keys, other) | [StemDeck](https://github.com/stemdeckapp/stemdeck) |
+| Best | `<name> (stems).mpak` | Tab and six stems (vocals, drums, bass, guitar, keys, other), which together are the full audio | [StemDeck](https://github.com/stemdeckapp/stemdeck) |
 | Better | `<name> (full band + backing).mpak` | Full band and backing track, each with its own sync points | A backing video for the song |
 | Good | `<name>_synced.gp` | Guitar Pro file with embedded full band audio | |
 | Lite | `<name> (lite).mpak` | Tab and every YouTube video the source has (full band, backing, solo, and others), each with its own sync points. No audio files. | |

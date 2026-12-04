@@ -98,8 +98,9 @@ class MpakJob(Base):
         mix = m["recordings"][0]
         stems = mix["stems"]
         self.assertEqual((mix["role"], mix["stemsComplete"]), ("original", True))
-        self.assertEqual([s["type"] for s in mix["sources"]], ["file", "youtube"])
-        self.assertEqual(mix["sources"][1]["videoId"], "AAAAAAAAAAA")
+        self.assertEqual([s["type"] for s in mix["sources"]], ["youtube"], "the stems are the mix's audio")
+        self.assertEqual(mix["sources"][0]["videoId"], "AAAAAAAAAAA")
+        self.assertEqual(sorted(n for n in z.namelist() if n.startswith("audio/")), sorted(f"audio/{s}.mp3" for s in STEMS))
         self.assertEqual([s["id"] for s in stems], STEMS)
         for s in stems:
             self.assertNotIn("role", s)

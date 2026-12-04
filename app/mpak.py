@@ -1,6 +1,6 @@
 """Builds a Music Pack (.mpak, https://github.com/cgarst/MusicPackSpec) for one song: the tab as the
-score, the YouTube audio as the full mix, each separated stem as a recording of its own, and the source's bar times
-as the sync file. Stdlib only.
+score, the YouTube audio as the full mix or the stems separated from it, and the source's bar times as the sync
+file. Stdlib only.
 """
 import hashlib
 import json
@@ -48,7 +48,7 @@ def build_manifest(*, title, artist, score_path, mix_path, stems, video_id, sync
     """`stems` is a list of (name, Path) in pack order. Every path is a real file, so sizes and hashes are true.
     `backing`, when given, is (Path, video_id, sync_bytes, label): a second recording (role `backing`) with a sync file of its own.
     `videos` are more recordings that are a YouTube video only, each a dict of `id`, `role`, `label`, `video_id` and `sync` (bytes).
-    A `mix_path` of None makes the mix such a recording too."""
+    A `mix_path` of None leaves the mix without an audio file: with stems, which stand in for it, or as such a recording."""
     score_sha = sha256_file(score_path)
     sources = []
     if mix_path:
@@ -60,7 +60,8 @@ def build_manifest(*, title, artist, score_path, mix_path, stems, video_id, sync
     if video_id:
         sources.append({"type": "youtube", "videoId": video_id})
     # The stems are the mix's stem layer (SPEC section 8): nested in it, so they share its sync and reach its YouTube
-    # source through it, and a reader that supports stems plays them together by default.
+    # source through it, and a reader that supports stems plays them together by default. One that does not has only
+    # the YouTube source.
     stem_layer = [{
         "id": name, "label": STEM_LABEL.get(name, name.title()),
         "stem": {"instrument": STEM_INSTRUMENT.get(name, name)},

@@ -284,6 +284,8 @@ def separate(stemdeck, mix_path, work, deadline):
 
 
 def build_pack(out, *, title, artist, gp_path, mix_path, stems, video_id, sync_bytes, backing=None):
+    if stems:   # all six add up to the mix, so its audio file would be the same sound twice
+        mix_path = None
     manifest = mpak.build_manifest(title=title, artist=artist, score_path=gp_path, mix_path=mix_path, stems=stems,
                                    video_id=video_id, sync_bytes=sync_bytes, origin=score_origin(), backing=backing)
     mpak.write_mpak(out, manifest, sync_bytes, gp_path, mix_path, stems, backing=backing)
