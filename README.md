@@ -1,6 +1,6 @@
 # guitar-tab-sync-service
 
-This Docker Compose service turns a tab into the following outputs:
+Turns a tab into the following outputs:
 
 - A Guitar Pro file (`.gp`) with synced YouTube audio.
 - A [Music Pack](https://cgarst.github.io/MusicPackSpec/) (`.mpak`) with the full band and the backing track as two recordings, each with its own sync points.
@@ -8,10 +8,24 @@ This Docker Compose service turns a tab into the following outputs:
 
 It runs [teaqu/guitar-pro-youtube-sync](https://github.com/teaqu/guitar-pro-youtube-sync) and offers it as a small REST API and web UI.
 
+## Two ways to run it
+
+Use it as a **desktop app** or run it with **Docker**. Both have the same web UI, REST API and outputs.
+
+| | [Desktop app](#desktop-app-windows-and-macos) | [Docker](#docker) |
+|---|---|---|
+| Runs on | Windows (x64), macOS (Apple Silicon and Intel) | Anything with Docker Compose |
+| Best for | Your own computer | A server, or sharing with other devices |
+| Reachable from | That computer only | Your network, through the published port |
+| StemDeck (for stems) | Opened or installed from the app | Started by Compose |
+| Setup | Run the installer | Create a `.env`, then `docker compose up` |
+
 ## Desktop app (Windows and macOS)
 
-The same service runs as an app, without Docker. Download the alpha from this repository's
-[releases](https://github.com/cgarst/guitar-tab-sync-service/releases/tag/alpha). There is no automatic update yet.
+No Docker, Python or terminal needed. Download the alpha from this repository's
+[releases](https://github.com/cgarst/guitar-tab-sync-service/releases/tag/alpha): the `.exe` for Windows, or the `.dmg` for
+your Mac (`aarch64` for Apple Silicon, `x64` for Intel). The Windows installer is not signed, so SmartScreen warns: choose
+**More info**, then **Run anyway**. There is no automatic update yet.
 
 - Downloads from a finished job go to `Downloads/Tab Sync`.
 - **Stems** need [StemDeck](https://github.com/stemdeckapp/stemdeck), a separate AGPL-3.0 app. The front page offers what
@@ -45,7 +59,20 @@ On macOS, `build.py` signs with a Developer ID and notarizes when `desktop/.env`
 settings listed at the top of that file. `.github/workflows/alpha.yml` builds on every push to `main` that touches the app and
 replaces the single `alpha` release. For it to sign, run `desktop/set_github_secrets.sh` once.
 
-## Configuration
+## Docker
+
+Create a `.env` file (see [Configuration](#configuration)), then start the container.
+
+### Start the container
+
+To start the service and open the web page:
+
+```sh
+docker compose up -d --build     # the first start downloads the release (about 30 s)
+open http://localhost:8080
+```
+
+### Configuration
 
 Create a `.env` file next to `docker-compose.yml` (it is git-ignored). Only the essentials are active:
 
@@ -94,25 +121,18 @@ PUBLIC_BASE_URL=http://localhost:8080
 `STEMDECK_URL` (default `http://stemdeck:8000`, the bundled StemDeck) points the app at another StemDeck. The job time
 limit (`MPAK_JOB_TIMEOUT`, default 3600 seconds) is set in `docker-compose.yml`.
 
-## Access token
+### Access token
 
-Set `AUTH_TOKEN` to require a token on every request.
+Set `AUTH_TOKEN` to require a token on every request. (The desktop app always sets one itself.)
 
 - API: add `token=<token>` to any request, as a query string or form field. A request without it gets `401`.
 - Web pages: open `http://host:8080/?token=<token>` once. The page sets an `HttpOnly` cookie.
 - Files: the file links of a finished job end in `&sig=...`. The signature covers
   that job's files, so you can share a link without exposing the token. It stops working when the token changes.
 
-## Start container
-
-To start the service and open the web page:
-
-```sh
-docker compose up -d --build     # the first start downloads the release (about 30 s)
-open http://localhost:8080
-```
-
 ## REST API
+
+The examples use Docker's default address, `localhost:8080`. For the desktop app, copy its address and token from **Integrations**.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -194,10 +214,10 @@ times, because YouTube sometimes answers with HTTP 403.
 - Full band + backing pack: the source's full band video and backing video as two recordings, `mix` (role
   `original`) and `backing` (role `backing`). Each has its own sync file, because the bar times differ.
 - Stems pack: the plain tab, the full YouTube audio, six stems (vocals, drums, bass, guitar, `keys`, other), and the
-  source's bar times as the sync file. The stems come from StemDeck running as a second
-  compose service. The pack has one recording, `mix`, and the stems share its sync.
+  source's bar times as the sync file. The stems come from StemDeck: a second compose
+  service in Docker, or the StemDeck on your computer with the desktop app. The pack has one recording, `mix`, and the stems share its sync.
 
-To skip stems, set `STEMDECK_ENABLED=0`. On a CPU, separation takes minutes per song, and the pack is about seven times
+To skip stems in Docker, set `STEMDECK_ENABLED=0`. On a CPU, separation takes minutes per song, and the pack is about seven times
 the size of the audio. The first run also downloads the model.
 
 ## Web
@@ -232,8 +252,8 @@ address.
 
 ## Storage
 
-Jobs, their logs, and their files live in the `gpsync-data` volume. The service cleans up at start and every 10 minutes.
-Both settings are off by default (`0` keeps data forever). The clock starts when a job finishes.
+Jobs, their logs, and their files live in the `gpsync-data` volume in Docker, and in the app's data folder with the desktop app. The service cleans up at start and every 10 minutes.
+Both settings are for Docker and are off by default (`0` keeps data forever). The clock starts when a job finishes.
 
 | Setting | Effect |
 |---|---|
