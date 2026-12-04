@@ -39,6 +39,13 @@ Files you download from a job go to `Downloads/Tab Sync`. To change that folder,
 automatically, change the **Open in** button, or change the port or access token, select **Settings**. Quitting the app
 stops running jobs. To check for updates or change the release channel (stable, beta, or alpha), select **Updates**.
 
+## Install the Android app
+
+The app needs Android 10 or newer on an arm64 device with 8 GB of memory or more, and does everything on the device. Download the
+`.apk` from [releases](https://github.com/cgarst/guitar-tab-sync-service/releases) and open it. Downloaded files go to
+`Downloads/Tab Sync`, from where you can open them in MajesticTab. Stems take a few minutes for each song, and keep going with
+the screen off. The app doesn't update itself.
+
 ## Stems
 
 The stems are made on your computer by the [`htdemucs_6s`](https://github.com/facebookresearch/demucs) model, running on
@@ -172,12 +179,23 @@ To skip starting the app, add `--no-run`. To only build, add `--no-install`. On 
 tools, the script opens their installer; run the script again afterward. For signing and notarization settings, see
 [`desktop/build.py`](desktop/build.py).
 
+### Build the Android app
+
+```sh
+android/build.sh
+```
+
+It needs the Android SDK with NDK 27.2.12479018, JDK 21 (`JAVA_HOME`), Python 3.14 (`BUILD_PYTHON` or `python3.14`), and
+Rust with the `aarch64-linux-android` target. It makes a debug APK, or a signed release APK when the signing variables in
+[`android/build.sh`](android/build.sh) are set.
+
 ### Publish a release
 
-Run `desktop/set_github_secrets.sh` once. A push to `main` that touches the app then publishes an alpha. To publish a
+Run `desktop/set_github_secrets.sh` and `android/set_github_secrets.sh` once. A push to `main` that touches the app then publishes an alpha. To publish a
 beta or stable release, run the [release workflow](.github/workflows/alpha.yml) by hand, then raise the version in
 `desktop/src-tauri/tauri.conf.json`. Keep a copy of the updater key and its password, because installed apps accept only
-updates signed with that key.
+updates signed with that key. The same goes for the Android key, which is also MajesticTab's. To try an Android build
+without releasing, run the workflow by hand on another branch.
 
 ### Run tests
 

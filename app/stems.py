@@ -4,8 +4,10 @@
     STEMS_DEVICE=cpu      do not use the GPU (the default, auto, uses it where the build has one)
     STEMS_THREADS=N       CPU threads (default: the separator's choice)
     STEMS_BIN             the program (default: `stems` on PATH)
+    STEMS_LIB             the separator as a library, used instead of the program (Android)
     STEMS_MODEL_DIR       where the model is downloaded to (default: $DATA_DIR/models)
 """
+import ctypes
 import json
 import os
 import shutil
@@ -50,9 +52,15 @@ def program():
     return shutil.which("stems")
 
 
+def library():
+    """The path of the separator as a library (separator/src/ffi.rs), or None."""
+    configured = os.environ.get("STEMS_LIB", "").strip()
+    return configured if configured and os.path.isfile(configured) else None
+
+
 def available():
     """Whether this installation can make stems."""
-    return enabled() and program() is not None
+    return enabled() and (library() or program()) is not None
 
 
 def _command(*args):
@@ -67,6 +75,9 @@ def check():
     """What the separator says it is: {"version", "devices"}. Raises StemsError when stems cannot be made."""
     if not enabled():
         raise StemsError("Stems are turned off.")
+    if library():
+        _load()
+        return {"version": STEMS_VERSION, "devices": ["cpu"]}
     try:
         r = subprocess.run(_command("probe"), capture_output=True, text=True, timeout=60)
         info = json.loads(r.stdout)
@@ -134,12 +145,88 @@ def _run(args, deadline):
     return child.returncode, last
 
 
+_PROGRESS = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_void_p)
+_loaded = None
+DONE, CANCELLED = 0, 2   # stems_separate's answers (separator/src/ffi.rs)
+
+
+def _load():
+    global _loaded
+    if _loaded is None:
+        try:
+            lib = ctypes.CDLL(library())
+            lib.stems_separate.restype = ctypes.c_int
+            lib.stems_separate.argtypes = [ctypes.c_char_p] * 4 + [ctypes.c_uint32, _PROGRESS, ctypes.c_void_p,
+                                                                   ctypes.c_char_p, ctypes.c_size_t]
+        except (OSError, AttributeError) as e:
+            raise StemsError(f"The stem separator does not load: {e}") from e
+        _loaded = lib
+    return _loaded
+
+
+def cancel():
+    """Ask a separation running in this process, as a library, to stop."""
+    if _loaded is not None:
+        _loaded.stems_cancel()
+
+
+def _separate_here(mix_path, folder, ext, deadline):
+    """Run the separation in this process, on the CPU. Raises StemsError."""
+    lib = _load()
+    late = threading.Event()
+    last = [""]
+
+    def say(line, _):
+        try:
+            text = line.decode(errors="replace").strip()
+            if text and text != last[0]:
+                last[0] = text
+                print(f"  {text}", flush=True)
+        except BaseException:   # nothing may leave a callback; printing fails once the job is being stopped
+            lib.stems_cancel()
+
+    def give_up():
+        late.set()
+        lib.stems_cancel()
+
+    timer = threading.Timer(max(1, deadline - time.time()), give_up) if deadline else None
+    if timer:
+        timer.start()
+    error = ctypes.create_string_buffer(2000)
+    threads = os.environ.get("STEMS_THREADS", "").strip()
+    try:
+        code = lib.stems_separate(os.fsencode(Path(mix_path).resolve()), os.fsencode(folder.resolve()), ext.encode(),
+                                  os.fsencode(model_dir()), int(threads or 0), _PROGRESS(say), None, error, len(error))
+    finally:
+        if timer:
+            timer.cancel()
+    if code == CANCELLED:
+        raise StemsError("Timed out separating the stems" if late.is_set() else "Stopped")
+    if code != DONE:
+        raise StemsError(error.value.decode(errors="replace") or f"The stem separator answered {code}")
+
+
+def _made(folder, ext):
+    """The six stems a separation made in `folder`: [(name, Path)]. Raises StemsError when one is missing."""
+    stems = [(name, folder / f"{name}.{ext}") for name in ALL_STEMS]
+    missing = [name for name, path in stems if not (path.is_file() and path.stat().st_size)]
+    if missing:
+        raise StemsError(f"The separator did not make: {', '.join(missing)}")
+    return stems
+
+
 def separate(mix_path, folder, deadline=None):
     """Split `mix_path` into all six stems in `folder`: [(name, Path)]. When the GPU fails or the program crashes using it,
     it is run once more on the CPU. Raises StemsError."""
     info = check()
     folder = Path(folder)
     ext = mix_format_for(mix_path)
+    if library():
+        try:
+            _separate_here(mix_path, folder, ext, deadline)
+        finally:
+            remove_temporary(folder)
+        return _made(folder, ext)
     args = ["separate", "--input", str(Path(mix_path).resolve()), "--out", str(folder.resolve()), "--format", ext,
             "--models", str(model_dir())]
     threads = os.environ.get("STEMS_THREADS", "").strip()
@@ -155,8 +242,4 @@ def separate(mix_path, folder, deadline=None):
         remove_temporary(folder)   # a killed separator leaves it behind, and it is large
     if rc:
         raise StemsError(why or f"The stem separator exited with {rc}")
-    stems = [(name, folder / f"{name}.{ext}") for name in ALL_STEMS]
-    missing = [name for name, path in stems if not (path.is_file() and path.stat().st_size)]
-    if missing:
-        raise StemsError(f"The separator did not make: {', '.join(missing)}")
-    return stems
+    return _made(folder, ext)

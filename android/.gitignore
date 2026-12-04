@@ -1,0 +1,11 @@
+.gradle/
+build/
+.kotlin/
+local.properties
+app/build/
+app/src/generated/
+app/src/main/assets/
+app/src/main/jniLibs/
+native/dl/
+native/work/
+dist/

@@ -74,6 +74,10 @@ impl Ort {
         let level = if device == Device::Cpu { GraphOptimizationLevel::Disable } else { GraphOptimizationLevel::Level1 };
         builder = builder.with_optimization_level(level).map_err(text)?;
         builder = builder.with_memory_pattern(false).map_err(text)?;
+        // For the Android emulator on Apple Silicon, which says it has Arm's SME and cannot run it.
+        if std::env::var_os("STEMS_NO_SME").is_some() {
+            builder = builder.with_config_entry("mlas.disable_kleidiai", "1").map_err(text)?;
+        }
         if threads > 0 {
             builder = builder.with_intra_threads(threads).map_err(text)?;
         }

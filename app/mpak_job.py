@@ -40,6 +40,7 @@ sys.path.insert(0, str(APP))
 sys.path.append(str(UPSTREAM))
 
 import mpak  # noqa: E402
+import on_android  # noqa: E402
 import platform_compat  # noqa: E402
 import sources  # noqa: E402
 import stems as separator  # noqa: E402
@@ -87,6 +88,17 @@ def download_audio(sync, video_id, path):
             time.sleep(RETRY_PAUSE * attempt)
 
 
+def run_script(cmd, cwd, on_line):
+    """Run `cmd` ([python, script, argument, ...]) in `cwd`, passing on_line each line it prints. Returns its exit code. On
+    Android the script runs in this process, and on_line is also told where to print."""
+    if on_android.ENABLED:
+        return on_android.run_script(cmd[1:], cwd, on_line)
+    p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in p.stdout:
+        on_line(line)
+    return p.wait()
+
+
 def run_upstream_raw(song_id, work):
     """Run `sync.py --song <id> --raw` in `work`, retried like download_audio, with its output shown live. It names its files
     after the song, so they are found by the sync JSON it writes. Returns (tab, raw audio, synced gp) as Paths and the parsed sync
@@ -95,17 +107,18 @@ def run_upstream_raw(song_id, work):
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
         for f in (*work.glob("*.gp"), *work.glob("*_raw.mp3"), *work.glob("*_sync.json"), *work.glob(".tmp_audio.mp3")):
             f.unlink()
-        p = subprocess.Popen(cmd, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         seen = []
-        for line in p.stdout:
+
+        def show(line, out=None):
             seen.append(line)
             # The downloader's own "[n/5]" headings would be read as this job's progress, so they are shown with parentheses.
-            print("  | " + re.sub(r"\[(\d)/(\d)\]", r"(\1/\2)", line.rstrip("\n")), flush=True)
-        p.wait()
+            print("  | " + re.sub(r"\[(\d)/(\d)\]", r"(\1/\2)", line.rstrip("\n")), file=out, flush=True)
+
+        returncode = run_script(cmd, work, show)
         # The downloader carries on without audio when YouTube refuses, so the reason is in its output, not in its exit code.
         why = next((m.group(1) for l in reversed(seen) if (m := re.search(r"Audio download failed: (?:ERROR: )?(.*)", l))), None)
         found = sorted(work.glob("*_sync.json"))
-        if p.returncode == 0 and len(found) == 1:
+        if returncode == 0 and len(found) == 1:
             data = json.loads(found[0].read_text())
             raw_base = found[0].name[:-len("_sync.json")]
             vid_suffix = f"_{quote(data['videoId'], safe='')}"
@@ -119,7 +132,7 @@ def run_upstream_raw(song_id, work):
             if why and "not a bot" in why and not os.environ.get("YOUTUBE_PROXY_URL"):
                 why += " (YouTube blocks datacenter addresses; set YOUTUBE_PROXY_URL to use a home proxy)"
             raise RuntimeError(f"Audio download failed: {why}" if why else "Audio download failed: no audio was produced"
-                               if p.returncode == 0 else f"The tab and audio downloader exited with {p.returncode}")
+                               if returncode == 0 else f"The tab and audio downloader exited with {returncode}")
         print(f"  The tab and audio downloader failed; trying again ({attempt + 1}/{DOWNLOAD_ATTEMPTS})...", flush=True)
         time.sleep(RETRY_PAUSE * attempt)
 

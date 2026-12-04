@@ -32,6 +32,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, unquote, urlparse
 
+import on_android
 import platform_compat
 import sources
 import stems
@@ -258,6 +259,8 @@ def stop_job(job_id):
     if job["status"] not in ("queued", "running"):
         return f"Job is {job['status']}; there is nothing to stop"
     (JOBS / job["id"] / STOP).touch()
+    if on_android.ENABLED:
+        on_android.stop_queued(job["id"])
     deadline = time.monotonic() + STOP_WAIT
     while time.monotonic() < deadline:
         job = read_job(job_id)
@@ -375,6 +378,8 @@ _runners = []   # the runner processes this process started and that are still a
 
 def spawn_runner(command, job_id):
     """Start a detached runner (`run`, `stems`, `lite` or `add`) for a job."""
+    if on_android.ENABLED:
+        return on_android.spawn(command, job_id)
     proc = subprocess.Popen(
         [sys.executable, os.path.abspath(__file__), command, job_id],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -414,6 +419,8 @@ def run_child(cmd, cwd, log, env, timeout, on_tick=None, should_stop=None, waiti
     """Run a job's process and wait for it. At the timeout, or once `should_stop` answers true, it and everything it started are
     killed and TimeoutExpired or Stopped is raised. `on_tick` is called about twice a second while it runs. Time during which
     the file `waiting` exists (the job is waiting its turn to separate) does not count toward the timeout."""
+    if on_android.ENABLED:
+        return on_android.run_child(cmd, cwd, log, env, timeout, on_tick, should_stop, waiting)
     child = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
                              start_new_session=True)
 
@@ -959,14 +966,37 @@ def retry_stems(job_id):
 
 def recover():
     for j in all_jobs():
-        (JOBS / j["id"] / WAITING).unlink(missing_ok=True)
-        stems.remove_temporary(JOBS / j["id"] / "out" / "work")
-        if j.get("adding"):
-            shutil.rmtree(JOBS / j["id"] / "out" / ADD_DIR, ignore_errors=True)
-            end_adding(j)
-        elif j["status"] in ("queued", "running"):
-            j.update(status="failed", error="Interrupted by a service restart", finished=now())
-            write_job(j)
+        end_interrupted(j, "Interrupted by a service restart")
+
+
+def end_interrupted(job, why):
+    """End what a job's runner, which is gone, left unfinished."""
+    (JOBS / job["id"] / WAITING).unlink(missing_ok=True)
+    stems.remove_temporary(JOBS / job["id"] / "out" / "work")
+    if job.get("adding"):
+        shutil.rmtree(JOBS / job["id"] / "out" / ADD_DIR, ignore_errors=True)
+        end_adding(job)
+    elif job["status"] in ("queued", "running"):
+        job.update(status="failed", error=why, finished=now())
+        write_job(job)
+
+
+def runner_ended(job_id):
+    """A job's process is gone (Android). Unless its runner finished, the system ended it, most likely for want of memory. A
+    done job that was getting its stems keeps the files it had."""
+    job = read_job(job_id)
+    if not (job and (job.get("adding") or job["status"] in ("queued", "running"))):
+        return
+    why = "The job's process ended unexpectedly; the device may have run out of memory"
+    kept = job.get("files") and not job.get("adding")
+    with open(JOBS / job_id / "log.txt", "ab") as log:
+        log.write(f"\nWARNING: {'stems skipped: ' if kept else ''}{why}\n".encode())
+    if kept:
+        job["status"] = "done"
+        job["finished"] = now()
+        write_job(job)
+    end_interrupted(job, why)
+    (JOBS / job_id / STOP).unlink(missing_ok=True)
 
 
 def sweep():
@@ -1350,10 +1380,13 @@ def open_source_dialog():
         ("Demucs", "htdemucs_6s", "https://github.com/facebookresearch/demucs", "MIT. The model that splits the stems."),
         ("ONNX Runtime", None, "https://github.com/microsoft/onnxruntime", "MIT. Runs the model."),
         ("yt-dlp", None, "https://github.com/yt-dlp/yt-dlp", "Unlicense. Downloads the audio."),
-        ("FFmpeg", None, "https://ffmpeg.org", ("LGPL" if DESKTOP else "GPL") + ". Converts the audio."),
-        ("Deno", None, "https://github.com/denoland/deno", "MIT. Runs JavaScript for the downloader."),
+        ("FFmpeg", None, "https://ffmpeg.org", ("LGPL" if DESKTOP or on_android.ENABLED else "GPL") + ". Converts the audio."),
+        ("QuickJS", None, "https://bellard.org/quickjs/", "MIT. Runs JavaScript for the downloader.") if on_android.ENABLED
+        else ("Deno", None, "https://github.com/denoland/deno", "MIT. Runs JavaScript for the downloader."),
         ("Python", None, "https://www.python.org", "PSF License. Runs the service."),
     ]
+    if on_android.ENABLED:
+        components.append(("Chaquopy", None, "https://github.com/chaquo/chaquopy", "MIT. Runs Python in the Android app."))
     if DESKTOP:
         components.append(("Tauri", None, "https://github.com/tauri-apps/tauri", "MIT or Apache-2.0. The desktop app shell."))
     rows = "".join(

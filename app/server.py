@@ -151,7 +151,8 @@ def main():
     gpsync.recover()   # fail jobs a previous container left unfinished
     gpsync.sweep()
     threading.Thread(target=sweep_forever, daemon=True).start()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    if threading.current_thread() is threading.main_thread():   # not on Android, where the app runs this on a thread
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     port = int(os.environ.get("PORT", "8080"))
     host = os.environ.get("HOST", "0.0.0.0")
     server = make_server(port, host)
