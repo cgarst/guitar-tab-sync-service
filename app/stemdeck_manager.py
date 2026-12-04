@@ -289,7 +289,7 @@ def _clean_env():
     """The environment StemDeck is started with: the user's, without this app's own settings, token and bundled tools."""
     ours = ("GPSYNC_", "STEMDECK_", "PYTHON", "UPSTREAM_")
     drop = {"AUTH_TOKEN", "DATA_DIR", "HOST", "PORT", "PUBLIC_BASE_URL", "YOUTUBE_PROXY_URL", "OPEN_LINK_TEMPLATE",
-            "OPEN_LINK_LABEL"}
+            "OPEN_LINK_LABEL", "FILE_TTL_MINUTES", "JOB_TTL_MINUTES"}
     env = {k: v for k, v in os.environ.items() if k.upper() not in drop and not k.upper().startswith(ours)}
     bundled = os.environ.get("GPSYNC_BIN_DIR", "")
     if bundled:

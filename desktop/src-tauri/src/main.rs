@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod channels;
+mod prefs;
 mod updates;
 
 use std::{
@@ -28,11 +29,12 @@ use crate::channels::Channel;
 /// The port tried first. Not 8000 (StemDeck's) or 8080 (the Docker service's).
 const DEFAULT_PORT: u16 = 47810;
 
-/// `settings.json` in the app's config folder. Written with these defaults on first start; edit it and restart the app.
+/// `settings.json` in the app's config folder. Written with these defaults on first start. The Settings and Updates dialogs
+/// change it; the StemDeck values are changed only by editing it and restarting the app.
 /// The port and token are kept so that an address copied into another app (MajesticTab) keeps working.
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-struct Settings {
+pub struct Settings {
     port: u16,
     token: String,
     stemdeck_url: String,
@@ -41,6 +43,12 @@ struct Settings {
     youtube_proxy_url: String,
     /// Where downloaded files go; empty means "Tab Sync" in the Downloads folder.
     download_dir: String,
+    /// Minutes after a job finishes until its files, or the job itself, are deleted. 0 keeps them.
+    file_ttl_minutes: u64,
+    job_ttl_minutes: u64,
+    /// The "Open in" button on a finished job. No button when the template is empty.
+    open_link_template: String,
+    open_link_label: String,
     /// "alpha", "beta" or "stable": the least stable build to update to. Empty until the first start, which fills in the
     /// channel of the installed build.
     update_channel: String,
@@ -57,6 +65,10 @@ impl Default for Settings {
             stemdeck_path: String::new(),
             youtube_proxy_url: String::new(),
             download_dir: String::new(),
+            file_ttl_minutes: 0,
+            job_ttl_minutes: 0,
+            open_link_template: prefs::MAJESTICTAB_TEMPLATE.into(),
+            open_link_label: prefs::MAJESTICTAB_LABEL.into(),
             update_channel: String::new(),
             check_updates: true,
         }
@@ -80,9 +92,7 @@ fn load_settings(dir: &Path) -> Result<Settings, String> {
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
     if settings.token.is_empty() {
-        let mut bytes = [0u8; 24];
-        getrandom::fill(&mut bytes).map_err(|e| format!("no random numbers: {e}"))?;
-        settings.token = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        settings.token = new_token()?;
     }
     if TcpListener::bind(("127.0.0.1", settings.port)).is_err() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("no free port: {e}"))?;
@@ -92,6 +102,12 @@ fn load_settings(dir: &Path) -> Result<Settings, String> {
     write_private(&path, &serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(settings)
+}
+
+fn new_token() -> Result<String, String> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|e| format!("no random numbers: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The channel and whether to check by itself. A new installation is put on its own build's channel, and that is saved,
@@ -111,13 +127,16 @@ fn save_update_preferences(app: &AppHandle, channel: Channel, automatic: bool) -
     write_update_preferences(&dir.join("settings.json"), channel, automatic)
 }
 
-/// Only the two values change: anything else the user has edited since the start stays.
 fn write_update_preferences(path: &Path, channel: Channel, automatic: bool) -> Result<(), String> {
+    change_settings(path, [("update_channel".into(), channel.name().into()), ("check_updates".into(), automatic.into())])
+}
+
+/// Only the given values change: anything else the user has edited since the start stays.
+fn change_settings(path: &Path, changes: impl IntoIterator<Item = (String, serde_json::Value)>) -> Result<(), String> {
     let text = fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut settings: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&text).map_err(|e| format!("{} is not valid: {e}", path.display()))?;
-    settings.insert("update_channel".into(), channel.name().into());
-    settings.insert("check_updates".into(), automatic.into());
+    settings.extend(changes);
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     write_private(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
@@ -177,8 +196,10 @@ fn start_server(app: &AppHandle, settings: &Settings) -> Result<(Child, PathBuf)
         .env("STEMDECK_URL", &settings.stemdeck_url)
         .env("STEMDECK_ENABLED", "1")
         .env("YOUTUBE_PROXY_URL", &settings.youtube_proxy_url)
-        .env("OPEN_LINK_TEMPLATE", "majestictab://open?url={url}")
-        .env("OPEN_LINK_LABEL", "MajesticTab")
+        .env("FILE_TTL_MINUTES", settings.file_ttl_minutes.to_string())
+        .env("JOB_TTL_MINUTES", settings.job_ttl_minutes.to_string())
+        .env("OPEN_LINK_TEMPLATE", &settings.open_link_template)
+        .env("OPEN_LINK_LABEL", &settings.open_link_label)
         .env("GPSYNC_DESKTOP", "1")
         // The app's own StemDeck (install, run, uninstall on the front page) lives here.
         .env("GPSYNC_STEMDECK_DIR", data.join("stemdeck"))
@@ -306,9 +327,11 @@ fn open_when_ready(app: AppHandle, window: WebviewWindow, port: u16, token: Stri
     });
 }
 
-/// Web pages and MajesticTab links that are not ours open outside the app. Nothing else is passed to the system.
+/// Web pages, MajesticTab links and the "Open in" button's own kind of link open outside the app. Nothing else is passed
+/// to the system.
 fn open_outside(app: &AppHandle, url: &Url) {
-    if matches!(url.scheme(), "http" | "https" | "majestictab") {
+    let button = app.try_state::<prefs::LinkScheme>().is_some_and(|s| s.0 == url.scheme());
+    if button || matches!(url.scheme(), "http" | "https" | "majestictab") {
         let _ = app.opener().open_url(url.as_str(), None::<&str>);
     }
 }
@@ -329,7 +352,7 @@ fn unused_path(dir: &Path, name: &str) -> PathBuf {
         .unwrap()
 }
 
-fn create_window(app: &AppHandle, port: u16, download_dir: PathBuf) -> tauri::Result<WebviewWindow> {
+fn create_window(app: &AppHandle, port: u16) -> tauri::Result<WebviewWindow> {
     let navigation = app.clone();
     let new_window = app.clone();
     let downloads = app.clone();
@@ -357,6 +380,7 @@ fn create_window(app: &AppHandle, port: u16, download_dir: PathBuf) -> tauri::Re
                 DownloadEvent::Requested { url, destination } => {
                     let name = destination.file_name().map(|n| n.to_string_lossy().into_owned());
                     let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| "download".into());
+                    let download_dir = downloads.state::<prefs::DownloadDir>().0.lock().unwrap().clone();
                     if fs::create_dir_all(&download_dir).is_err() {
                         return false;
                     }
@@ -383,16 +407,18 @@ fn create_window(app: &AppHandle, port: u16, download_dir: PathBuf) -> tauri::Re
 fn setup(app: &AppHandle) -> Result<(), String> {
     let config = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let settings = load_settings(&config);
-    let download_dir = match &settings {
-        Ok(s) if !s.download_dir.is_empty() => PathBuf::from(&s.download_dir),
-        _ => app.path().download_dir().map_err(|e| e.to_string())?.join("Tab Sync"),
-    };
+    let chosen = settings.as_ref().map(|s| s.download_dir.as_str()).unwrap_or_default();
+    app.manage(prefs::DownloadDir(Mutex::new(prefs::download_dir(app, chosen)?)));
     let port = settings.as_ref().map(|s| s.port).unwrap_or(DEFAULT_PORT);
     if let Ok(s) = &settings {
         app.manage(Address { port, token: s.token.clone() });
+        if let Some(scheme) = prefs::scheme(&s.open_link_template) {
+            app.manage(prefs::LinkScheme(scheme));
+        }
     }
     updates::start(app, port)?;
-    let window = create_window(app, port, download_dir).map_err(|e| e.to_string())?;
+    prefs::allow(app, port)?;
+    let window = create_window(app, port).map_err(|e| e.to_string())?;
     match settings.and_then(|s| start_server(app, &s).map(|started| (s, started))) {
         Ok((settings, (child, log))) => {
             *app.state::<Server>().0.lock().unwrap() = Some(child);
@@ -418,11 +444,15 @@ fn main() {
         // Left alone, such links reach on_new_window.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             updates::update_status,
             updates::update_settings,
             updates::update_check,
-            updates::update_install
+            updates::update_install,
+            prefs::prefs_get,
+            prefs::prefs_save,
+            prefs::prefs_pick_folder
         ])
         .manage(Server::default())
         .setup(|app| Ok(setup(app.handle())?))

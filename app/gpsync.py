@@ -1174,6 +1174,7 @@ dialog h2{margin:0;font-size:1.125rem;color:var(--fg)}dialog .files{margin:16px 
 button.linkish[hidden],.btn[hidden],progress[hidden]{display:none}
 #urls select{flex:1 1 100%}#updates select{flex:1 1 240px}#updates .auto{display:flex;align-items:center;gap:10px}#updates .auto input{flex:none;width:16px;height:16px;min-height:0;margin:0}
 .url{display:flex;gap:8px;flex:1 1 100%}.url input{font:.8125rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+dialog .file>select{flex:1 1 100%}.url .btn{width:auto}#settings form h2{margin:16px 0 -8px;font-size:.8125rem;color:var(--mute)}.file:has(+#set-custom[hidden]){border-bottom:0}
 :root{--bg:#f4f4f4;--surface:#fff;--fg:#2b2b2b;--mute:#5c5c5c;--line:#dcdcdc;--hover:#ebebeb;
 --accent:#ad4b14;--accent-hover:#94400f;--on-accent:#fff;--focus:#ad4b14;--link:#ad4b14;
 --ok:#2f8a55;--err:#b04a3f;--run:#3b78c4;--wait:#707070;
@@ -1565,16 +1566,106 @@ auto.onchange=function(){save(last.channel)};
 poll()})()</script>"""
 
 
+def settings_dialog():
+    """Desktop only: the footer's "Settings" modal. The app keeps the settings; SETTINGS_JS reads and saves them."""
+    def row(key, title, note, control):
+        return (f'<div class="file"><div class="info"><h3><label for="{key}">{title}</label></h3>'
+                f'<p class="meta">{note}</p></div>{control}</div>')
+
+    def keep(key):
+        options = "".join(f'<option value="{minutes}">{label}</option>' for minutes, label in (
+            (0, "Never"), (1440, "After 1 day"), (10080, "After 7 days"), (43200, "After 30 days")))
+        return f'<select id="{key}">{options}</select>'
+
+    def text(key, attrs=""):
+        return f'<input id="{key}" autocomplete="off" spellcheck="false" {attrs}>'
+
+    downloads = (
+        row("set-folder", "Download folder", "Where the files you download go.",
+            f'<div class="url">{text("set-folder")}<button type="button" class="btn alt" id="set-choose">Choose</button></div>')
+        + row("set-proxy", "YouTube proxy", "Optional. Sends YouTube downloads through this proxy. It can hold a password.",
+              f'<div class="url">{text("set-proxy", "type=password placeholder=http://user:password@host:port")}'
+              '<button type="button" class="btn alt" id="set-reveal">Show</button></div>'))
+    storage = (
+        row("set-files", "Delete a finished job&rsquo;s files",
+            "Also applies to older jobs. Files in your download folder stay.", keep("set-files"))
+        + row("set-jobs", "Remove finished jobs from the list", "Deletes their files and logs too.", keep("set-jobs")))
+    opening = (
+        row("set-open", "&ldquo;Open in&rdquo; button", "Shown on a finished job.",
+            '<select id="set-open"><option value="majestictab">MajesticTab</option><option value="off">Off</option>'
+            '<option value="custom">Another app</option></select>')
+        + '<div id="set-custom" hidden>'
+        + row("set-label", "App name", "The button reads &ldquo;Open in&rdquo; and this name.", f'<div class="url">{text("set-label")}</div>')
+        + row("set-template", "Link", "<code>{url}</code> is the encoded file address, <code>{url_raw}</code> is not.",
+              f'<div class="url">{text("set-template", "placeholder=myapp://open?url={url}")}</div>')
+        + "</div>")
+    advanced = (
+        row("set-port", "Port", "Changing it breaks addresses you copied into other apps.",
+            f'<div class="url">{text("set-port", "type=number min=1024 max=65535 required")}</div>')
+        + '<div class="file"><div class="info"><h3>Access token</h3><p class="meta" id="set-token-note" role="status">'
+          'A new token breaks addresses you copied into other apps.</p></div>'
+          '<button type="button" class="btn alt small" id="set-token" aria-pressed="false">Generate new token</button></div>')
+    groups = "".join(f'<h2>{title}</h2><div class="files">{rows}</div>' for title, rows in (
+        ("Downloads", downloads), ("Storage", storage), ("Open in", opening), ("Advanced", advanced)))
+    return ('<dialog id="settings" aria-labelledby="settings-title"><h2 id="settings-title">Settings</h2>'
+            f'<form id="set-form" novalidate style="display:block;margin:0">{groups}'
+            '<p class="meta">Saving a change other than the download folder restarts the app.</p>'
+            '<p class="meta err" id="set-error" role="alert"></p>'
+            '<div class="actions"><button class="btn small" id="set-save">Save</button>'
+            '<button type="button" class="btn alt small" id="set-close">Cancel</button></div></form></dialog>')
+
+
+# Fills and saves the Settings modal through the app (desktop/src-tauri/src/prefs.rs). The footer link appears only inside
+# the app. The values are read again each time it opens, so Cancel drops what was typed.
+SETTINGS_JS = r"""<script>(function(){var t=window.__TAURI__;if(!t)return;
+function el(i){return document.getElementById('set-'+i)}
+var link=document.querySelector('[data-dialog=settings]'),box=document.getElementById('settings'),save=el('save'),
+majestic={template:'majestictab://open?url={url}',label:'MajesticTab'},token=false,busy=false;
+function fail(e){el('error').textContent=String(e);el('save').disabled=false}
+function disarm(){busy=false;save.textContent='Save'}
+function keep(s,v){if(![].some.call(s.options,function(o){return o.value===String(v)}))s.add(new Option('After '+v+' minutes',v));s.value=v}
+function custom(){el('custom').hidden=el('open').value!=='custom'}
+function newToken(on){token=on;el('token').setAttribute('aria-pressed',on);el('token').textContent=on?'Keep current token':'Generate new token';
+el('token-note').textContent=on?'Saving makes a new token. Copy the addresses from Integrations again afterward.':'A new token breaks addresses you copied into other apps.'}
+function fill(s){var v=s.values;el('folder').value=v.download_dir;el('folder').placeholder=s.default_download_dir;
+el('proxy').value=v.youtube_proxy_url;el('proxy').type='password';el('reveal').textContent='Show';
+keep(el('files'),v.file_ttl_minutes);keep(el('jobs'),v.job_ttl_minutes);
+el('open').value=!v.open_link_template?'off':v.open_link_template===majestic.template&&v.open_link_label===majestic.label?'majestictab':'custom';
+el('template').value=v.open_link_template;el('label').value=v.open_link_label;custom();
+el('port').value=v.port;newToken(false);disarm();el('error').textContent='';save.disabled=false}
+function load(){save.disabled=true;return t.core.invoke('prefs_get').then(function(s){link.hidden=false;fill(s)},fail)}
+function values(){var open=el('open').value,link=open==='majestictab'?majestic:open==='off'?{template:'',label:''}:
+{template:el('template').value,label:el('label').value};
+return{download_dir:el('folder').value,youtube_proxy_url:el('proxy').value,file_ttl_minutes:Number(el('files').value),
+job_ttl_minutes:Number(el('jobs').value),open_link_template:link.template,open_link_label:link.label,port:Number(el('port').value)}}
+link.addEventListener('click',load);
+el('open').onchange=custom;
+el('close').onclick=function(){box.close()};
+el('token').onclick=function(){newToken(!token);disarm()};
+el('reveal').onclick=function(){var p=el('proxy'),hide=p.type==='text';p.type=hide?'password':'text';this.textContent=hide?'Show':'Hide'};
+el('choose').onclick=function(){t.core.invoke('prefs_pick_folder').then(function(f){if(f){el('folder').value=f;disarm()}},fail)};
+el('form').addEventListener('input',disarm);
+el('form').addEventListener('submit',function(e){e.preventDefault();var v=values();el('error').textContent='';
+if(!(v.port>=1&&v.port<=65535&&v.port%1===0))return fail('Enter a port from 1024 to 65535.');
+if(el('open').value==='custom'&&!v.open_link_template.trim())return fail('Enter the link, or set the button to Off.');
+save.disabled=true;t.core.invoke('prefs_save',{values:v,newToken:token,force:busy}).then(function(r){
+if(r.busy){busy=true;save.disabled=false;save.textContent='Save and restart anyway';
+el('error').textContent='Restarting now stops what is still running.'}
+else if(r.restarting)save.textContent='Restarting…';else box.close()},fail)});
+load()})()</script>"""
+
+
 def footer_link(dialog, label):
     return f'<button type="button" class="linkish" data-dialog="{dialog}" aria-haspopup="dialog">{label}</button>'
 
 
 def page(title, body, refresh=0, status=200, stemdeck=None):
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
-    updates_link = footer_link("updates", "Updates").replace("<button", "<button hidden", 1) if DESKTOP else ""
+    def app_link(dialog, label):   # shown by its script, which only runs inside the app
+        return footer_link(dialog, label).replace("<button", "<button hidden", 1) if DESKTOP else ""
     emit(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>{meta}
-{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{footer_link("urls", "Integrations")}{updates_link}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{updates_dialog() if DESKTOP else ""}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{MENU_JS}{DESKTOP_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
+{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{app_link("settings", "Settings")}{footer_link("urls", "Integrations")}{app_link("updates", "Updates")}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{settings_dialog() + updates_dialog() if DESKTOP else ""}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{MENU_JS}{DESKTOP_JS + SETTINGS_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
          status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
 
 

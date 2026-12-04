@@ -65,6 +65,11 @@ struct Inner {
 
 pub struct Updates(Mutex<Inner>);
 
+/// Whether a check, download or install is under way.
+pub fn busy(app: &AppHandle) -> bool {
+    inner(app).status.phase != Phase::Idle
+}
+
 fn inner(app: &AppHandle) -> MutexGuard<'_, Inner> {
     app.state::<Updates>().inner().0.lock().unwrap()
 }

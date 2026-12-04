@@ -101,6 +101,18 @@ class Desktop(unittest.TestCase):
         p.stdin.close()
         p.wait(timeout=20)
 
+    def test_only_the_desktop_app_has_a_settings_dialog(self):
+        def front_page(**env):
+            p = self.start(**env)
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=10) as r:
+                text = r.read().decode()
+            p.stdin.close()
+            p.wait(timeout=20)
+            return text
+
+        self.assertIn('<dialog id="settings"', front_page(GPSYNC_DESKTOP="1"))
+        self.assertNotIn('<dialog id="settings"', front_page(GPSYNC_DESKTOP="0"))
+
     def test_the_integrations_dialog_carries_the_token(self):
         self.start(AUTH_TOKEN="sekret", PUBLIC_BASE_URL=f"http://127.0.0.1:{self.port}", GPSYNC_DESKTOP="1")
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?token=sekret", timeout=10) as r:

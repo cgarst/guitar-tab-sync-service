@@ -37,8 +37,10 @@ The desktop app runs on Windows (x64) and macOS (Apple Silicon and Intel), and o
    **Run anyway**.
 3. **Optional:** For stems, select **Install StemDeck** or **Open StemDeck** on the front page.
 
-Files you download from a job go to `Downloads/Tab Sync`. Quitting the app stops running jobs, but StemDeck stays open
-until you quit it. To check for updates or change the release channel (stable, beta, or alpha), select **Updates**.
+Files you download from a job go to `Downloads/Tab Sync`. To change that folder, set a YouTube proxy, delete old jobs
+automatically, change the **Open in** button, or change the port or access token, select **Settings**. Quitting the app
+stops running jobs, but StemDeck stays open until you quit it. To check for updates or change the release channel (stable,
+beta, or alpha), select **Updates**.
 
 ## Run with Docker
 
