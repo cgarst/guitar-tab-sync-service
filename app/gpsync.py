@@ -523,13 +523,6 @@ def source_url(song):
         return None
 
 
-def early_lite(job):
-    """The name of the lite pack of a job that is not done, or None. A full job writes it before the audio and stems."""
-    if job["status"] == "done":
-        return None
-    return next((p.name for p in (JOBS / job["id"] / "out").glob("*(lite).mpak")), None)
-
-
 def job_file_url(job_id, name=None):
     """The address of a job's file; the main one when no name is given."""
     u = public_url(f"/api/job/file?id={job_id}")
@@ -1096,9 +1089,6 @@ def api_file():
     job = read_job(param("id"))
     if not job:
         return api_error(404, "No such job")
-    early = early_lite(job)
-    if early and param("name") == early:
-        return send_file(JOBS / job["id"] / "out" / early)
     if job["status"] != "done":
         return api_error(409, f"Job is {job['status']}; no file available")
     if job.get("purged"):
@@ -1883,11 +1873,6 @@ def job_page():
                 info += '<p class="meta"><a href="/">Set up or open StemDeck</a>, then press Make here.</p>'
             rows.append(f'<div class="file level-{o["level"]}">{info}</div>{action}</div>')
         parts.append('<h2>Files</h2><div class="files">' + "".join(rows) + "</div>")
-    lite = early_lite(job)
-    if lite:
-        level, what, kind, _ = LEVELS[0]
-        parts.append(f'<h2>Files</h2><div class="files"><div class="file level-{level}"><div class="info"><h3>Level {level}<span class="kind">{kind}{file_size(job["id"], lite)}</span></h3>'
-                     f'<p class="meta">{what}</p></div><a class="btn" href="{esc(job_file_url(job["id"], lite))}" aria-label="Download {kind}">Download</a></div></div>')
     if v.get("stopped"):
         parts.append('<p class="warn">The job was stopped and its files were deleted.</p>')
     elif v["status"] == "failed":

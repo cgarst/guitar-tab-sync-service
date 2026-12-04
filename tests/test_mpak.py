@@ -502,7 +502,7 @@ class GpsyncRunner(Base):
         subprocess.run([sys.executable, str(APP / "gpsync.py"), "recover"], env=env, timeout=60, check=True)
         self.assertEqual(self.read(data, job_id)["status"], "done")
 
-    def test_a_full_job_offers_the_lite_pack_before_it_is_done(self):
+    def test_a_running_job_offers_no_files(self):
         data, job_id, proc = self.run_job("23063")
         log = data / "jobs" / job_id / "log.txt"
         for _ in range(200):
@@ -512,10 +512,10 @@ class GpsyncRunner(Base):
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
         name = "Fake Artist - Song 23063 (lite).mpak"
         self.assertEqual(self.read(data, job_id)["status"], "running")
-        self.assertIn('aria-label="Download MPAK with YouTube Only"', page)
+        self.assertNotIn('aria-label="Download', page)
         env = {**os.environ, "DATA_DIR": str(data), "v_id": job_id, "v_name": name}
         out = subprocess.run([sys.executable, str(ROOT / "tests" / "cgi_adapter.py"), "api-file"], capture_output=True, env=env).stdout
-        self.assertTrue(out.split(b"\n\n", 1)[1].startswith(b"PK"))
+        self.assertIn(b"no file available", out)
         proc.wait(timeout=60)
 
     def test_a_done_job_without_a_lite_pack_offers_to_make_it(self):

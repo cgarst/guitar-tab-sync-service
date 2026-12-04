@@ -24,8 +24,7 @@ select **Stop**.
 To leave out the stems, search for the song, open the arrow next to **Download** on a result, and select
 **Skip Stems**. To get only Level 1, select **Skip Audio + Stems**. It downloads no audio and
 makes no stems, and it doesn't wait for other jobs. Playing a Level 1 pack needs a reader that plays YouTube sources, and a
-connection. If the song already has a finished full download, the Level 1 pack is added to it. For the other files, select **Download** next to one on the job page. A full download offers its Level 1 pack as soon as it has
-the tab and sync points, before the audio and stems are ready.
+connection. If the song already has a finished full download, the Level 1 pack is added to it. For the other files, select **Download** next to one on the job page.
 
 ## Install the desktop app
 

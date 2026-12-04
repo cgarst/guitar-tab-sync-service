@@ -386,7 +386,7 @@ def main():
     if not points:
         sys.exit("ERROR: The source has no sync points for this song.")
     check_points(gp_path, points)
-    # First, so it can be downloaded while the audio and stems are still being made.
+    # First: it needs only the tab and sync points, so a failed audio download does not cost it.
     lite_out = Path(f"{base} (lite).mpak")
     try:
         build_lite_pack(lite_out, title=title, artist=artist, gp_path=gp_path, video_id=video_id, points=points,
