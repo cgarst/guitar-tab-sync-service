@@ -150,8 +150,8 @@ Run the script for your system. It installs missing build tools, builds the app,
 closes a running Tab Sync, which stops its jobs.
 
 ```sh
-scripts/build-macos.sh     # macOS
-scripts/build-windows.sh   # x64 Windows, in Git Bash
+scripts/build-macos.sh      # macOS
+scripts\build-windows.cmd   # x64 Windows
 ```
 
 To skip starting the app, add `--no-run`. To only build, add `--no-install`. On a Mac without the Xcode command line
