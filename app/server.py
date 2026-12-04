@@ -2,8 +2,8 @@
 """The HTTP server: `python3 server.py`. Stdlib only (ThreadingHTTPServer, one thread per connection).
 
 It maps a method and path to a command of gpsync.py (ROUTES), reads the query string and a form body into one dict of
-parameters, and sends back what the handler stored with `emit`. Every request is logged as `METHOD /path STATUS`, without
-the query string, because the access token travels there.
+parameters, and sends back what the handler stored with `emit`. Requests are logged as `METHOD /path STATUS`, without
+the query string, because the access token travels there. The front page's successful refreshes are not logged.
 
 HOST (default 0.0.0.0) is the address to listen on. With GPSYNC_EXIT_ON_STDIN_EOF=1 the server ends its jobs and exits when
 its standard input closes: the desktop app holds the other end, so this also happens if the app dies.
@@ -96,6 +96,8 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
 
     def log_request(self, code="-", size="-"):
+        if code == 200 and self.headers.get("X-Poll"):
+            return   # the front page asks every few seconds, which would bury everything else
         print(f"{self.command} {urlsplit(self.path).path} {code}", file=sys.stderr, flush=True)
 
     def log_message(self, fmt, *args):   # protocol errors

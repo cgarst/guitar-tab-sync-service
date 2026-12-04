@@ -1774,6 +1774,26 @@ def pill(status):
     return f'<span class="pill s-{esc(status)}">{esc(status)}</span>'
 
 
+# Keeps the front page's Recent list current: jobs also start and change elsewhere (the API, another window). The page
+# fetches itself and swaps the parts that differ, leaving the search form alone. The Edit toggle and the keyboard focus stay as
+# they are, and nothing changes while a delete waits for its second press. A hidden page waits until it is shown again.
+RECENT_JS = """<script>(function(){var timer,busy=false;
+function box(){return document.getElementById('recent')}
+function sync(a,b){if(a.outerHTML===b.outerHTML)return;var x=a.children,y=b.children,i;
+if((a.id==='recent'||a.tagName==='UL')&&x.length===y.length&&[].every.call(x,function(c,i){return c.tagName===y[i].tagName}))
+for(i=y.length-1;i>=0;i--)sync(x[i],y[i]);else if(a.id==='recent')a.innerHTML=b.innerHTML;else a.replaceWith(b.cloneNode(true))}
+function show(n){var old=box();if(old.querySelector('[data-armed]'))return;
+var edit=document.getElementById('edit').checked,f=document.activeElement,had=old.contains(f),href=had&&f.getAttribute('href'),id=had&&f.id;
+sync(old,n);document.getElementById('edit').checked=edit;
+if(had&&!old.contains(f)){var t=id?document.getElementById(id):href&&old.querySelector('a[href="'+href+'"]');if(t)t.focus({preventScroll:true})}}
+function poll(){clearTimeout(timer);if(busy||document.hidden)return;busy=true;
+fetch(location.href,{credentials:'same-origin',cache:'no-store',headers:{'X-Poll':'1'}}).then(function(r){return r.ok?r.text():null}).then(function(t){
+var n=t&&new DOMParser().parseFromString(t,'text/html').getElementById('recent');if(n)show(n)}).catch(function(){}).then(function(){
+busy=false;clearTimeout(timer);timer=setTimeout(poll,2000)})}
+document.addEventListener('visibilitychange',poll);
+timer=setTimeout(poll,2000)})()</script>"""
+
+
 def index():
     rows = "".join(
         f'<li><span><a href="/job?id={esc(j["id"])}">{esc(view(j)["name"] or "Song " + j["song"])}</a>'
@@ -1799,7 +1819,7 @@ def index():
 {stems_note}<form method="post" action="/get" id="search">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
 <button>Download</button></form>
-{recent}""")
+<div id="recent">{recent}</div>{RECENT_JS}""")
 
 
 def results_page(query, lite=False):
