@@ -54,6 +54,9 @@
           },
           {
             "$ref": "#/components/parameters/Force"
+          },
+          {
+            "$ref": "#/components/parameters/Output"
           }
         ],
         "responses": {
@@ -265,6 +268,9 @@
               ]
             },
             "description": "Include the full log."
+          },
+          {
+            "$ref": "#/components/parameters/Output"
           }
         ],
         "responses": {
@@ -291,6 +297,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       },
@@ -411,6 +420,9 @@
             "$ref": "#/components/parameters/JobId"
           },
           {
+            "$ref": "#/components/parameters/Output"
+          },
+          {
             "name": "name",
             "in": "query",
             "schema": {
@@ -464,6 +476,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -715,6 +730,21 @@
           "type": "string"
         },
         "description": "The job's `id`."
+      },
+      "Output": {
+        "name": "output",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "best",
+            "stems",
+            "backing",
+            "gp"
+          ],
+          "default": "best"
+        },
+        "description": "Which file `file`, `file_url` and `open_url` name: `best` (the best the job made), `stems` (Music Pack with stems), `backing` (Music Pack with full band and backing) or `gp` (Guitar Pro file). The job makes every file it can either way. A finished job without the chosen file is reported as `failed`, with the reason in `error`."
       }
     },
     "responses": {
@@ -833,6 +863,16 @@
               "1",
               "true"
             ]
+          },
+          "output": {
+            "type": "string",
+            "enum": [
+              "best",
+              "stems",
+              "backing",
+              "gp"
+            ],
+            "default": "best"
           }
         }
       },
@@ -1047,6 +1087,16 @@
           "can_retry_stems": {
             "type": "boolean",
             "description": "true: the stems were not made, the audio is still kept and StemDeck is on, so `POST /api/job/stems` can try again."
+          },
+          "output": {
+            "type": "string",
+            "enum": [
+              "best",
+              "stems",
+              "backing",
+              "gp"
+            ],
+            "description": "The `output` this answer was asked for."
           }
         }
       }
@@ -1056,14 +1106,16 @@
         "operationId": "getJob",
         "description": "The job's status. Poll it until the state is done or failed.",
         "parameters": {
-          "id": "$response.body#/id"
+          "id": "$response.body#/id",
+          "output": "$response.body#/output"
         }
       },
       "JobFile": {
         "operationId": "downloadJobFile",
-        "description": "The job's main file. Exists once the state is done.",
+        "description": "The job's chosen file (see `output`). Exists once the state is done.",
         "parameters": {
-          "id": "$response.body#/id"
+          "id": "$response.body#/id",
+          "output": "$response.body#/output"
         }
       }
     }

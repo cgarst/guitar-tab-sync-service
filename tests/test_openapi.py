@@ -285,6 +285,35 @@ class JobPointers(unittest.TestCase):
         self.assertEqual(pointer(v, self.ext["error"]), (True, "boom"))
 
 
+class Output(Base):
+    def test_the_caller_picks_the_file(self):
+        data = tempfile.mkdtemp()
+        d = Path(data) / "jobs" / "5-abcdef"
+        (d / "out").mkdir(parents=True)
+        names = ["a (full band + backing).mpak", "a_synced.gp"]
+        for name in names:
+            (d / "out" / name).write_text(name)
+        (d / "log.txt").write_text("WARNING: stems skipped: no StemDeck\n")
+        (d / "job.json").write_text(json.dumps({"id": "5-abcdef", "song": "5", "status": "done", "created": "2026-01-01T00:00:00Z",
+                                                "file": names[0], "files": names}))
+
+        def job(**params):
+            return json.loads(self.cgi("api-job", data=data, id="5-abcdef", **params)[2])
+
+        self.assertEqual((job()["output"], job()["file"]), ("best", names[0]))
+        v = job(output="gp")
+        self.assertEqual((v["status"], v["file"]), ("done", names[1]))
+        self.assertIn("name=a_synced.gp", v["file_url"])
+        self.assertTrue(v["status_url"].endswith("&output=gp"))
+        self.assertEqual(self.cgi("api-file", data=data, id="5-abcdef", output="gp")[2], names[1].encode())
+        v = job(output="stems")
+        self.assertEqual((v["status"], v["error"]), ("failed", "No Music Pack with stems: no StemDeck"))
+        self.assertNotIn("file_url", v)
+        self.assertEqual(self.cgi("api-file", data=data, id="5-abcdef", output="stems")[0], 404)
+        for command in ("api-job", "api-file", "api-create"):
+            self.assertEqual(self.cgi(command, data=data, id="5-abcdef", q="5", output="midi")[0], 400, command)
+
+
 class LinkHeader(Base):
     def test_on_200_401_404_409(self):
         cases = {200: self.cgi("openapi"),

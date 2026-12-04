@@ -107,6 +107,9 @@ address and token from **Integrations**. For Docker, add `token=<token>` to each
 To start a job, send `song` (a song ID, song page URL, or search text). Search text returns `409` with a list of matches;
 send the `song` ID you want, or add `first=1` to take the first match. To rerun a song, add `force=1`.
 
+`file_url` names the best file the job made. To ask for one kind, add `output=stems`, `output=backing`, or `output=gp`. If
+the job couldn't make that file, it reports `failed` with the reason.
+
 ```sh
 curl -X POST -d song=23063 localhost:8080/api/jobs
 curl localhost:8080/api/job?id=23063-ab12cd

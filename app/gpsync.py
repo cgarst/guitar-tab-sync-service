@@ -457,6 +457,19 @@ TIERS = (  # an `all` job's outputs, worst to best: (tier, title, what it is, fi
 )
 
 
+# What a caller may ask for with `output`: value -> (tier, name). "best" is the default: the best one the job made.
+OUTPUTS = {"stems": ("best", "Music Pack with stems"), "backing": ("better", "Music Pack with full band and backing"),
+           "gp": ("good", "Guitar Pro file")}
+DEFAULT_OUTPUT = "best"
+OUTPUT_ERROR = "output must be best, stems, backing or gp."
+
+
+def requested_output():
+    """The `output` of this request ("best" when none is sent), or None when it is not one of the choices."""
+    value = param("output") or DEFAULT_OUTPUT
+    return value if value == DEFAULT_OUTPUT or value in OUTPUTS else None
+
+
 def skip_reasons(text):
     """Why an `all` job left an output out, from its log: {tier: reason}."""
     why = {}
@@ -480,8 +493,9 @@ def source_url(song):
         return None
 
 
-def view(job):
-    """Public representation of a job (API and pages)."""
+def view(job, output=DEFAULT_OUTPUT):
+    """Public representation of a job (API and pages). `output` picks the file that `file`, `file_url` and `open_url` name; a
+    done job that could not make that one reads as failed to this caller, never as done with some other file."""
     info = parse_log(read_log(job["id"]))
     v = {
         "id": job["id"], "song": job["song"], "status": job["status"],
@@ -492,7 +506,8 @@ def view(job):
         # Run time (elapsed so far while running) and time spent waiting in the queue.
         "duration_seconds": seconds_between(job.get("started"), job.get("finished")),
         "queued_seconds": seconds_between(job["created"], job.get("started")),
-        "status_url": public_url(f"/api/job?id={job['id']}"),
+        "output": output,
+        "status_url": public_url(f"/api/job?id={job['id']}" + ("" if output == DEFAULT_OUTPUT else f"&output={output}")),
         "page_url": public_url(f"/job?id={job['id']}"),
     }
     src = source_url(job["song"])
@@ -530,6 +545,15 @@ def view(job):
                 o["reason"] = why.get(tier) or "not made"
             v["outputs"].append(o)
         v["can_retry_stems"] = can_retry_stems(job)
+        if output != DEFAULT_OUTPUT:
+            tier, label = OUTPUTS[output]
+            chosen = next(o for o in v["outputs"] if o["tier"] == tier)
+            if not chosen["available"]:
+                del v["file"], v["file_url"]
+                v.update(status="failed", error=f"No {label}: {chosen['reason']}")
+                return v
+            v.update(file=chosen["name"], file_url=chosen["file_url"])
+            file_url = chosen["file_url"]
         if OPEN_TEMPLATE:
             v["open_url"] = (OPEN_TEMPLATE.replace("{url_raw}", file_url)
                              .replace("{url}", quote(file_url, safe="")))
@@ -787,6 +811,9 @@ def start_from_params():
 
 
 def api_create():
+    output = requested_output()
+    if not output:
+        return api_error(400, OUTPUT_ERROR)
     try:
         job, created, err = start_from_params()
     except NeedsConfirmation as n:
@@ -795,7 +822,7 @@ def api_create():
                      "query": n.query, "matches": n.matches}, 409, headers=api_headers())
     if err:
         return api_error(400, err)
-    emit(view(job), 202 if created else 200, headers=api_headers())
+    emit(view(job, output), 202 if created else 200, headers=api_headers())
 
 
 def api_search():
@@ -816,10 +843,13 @@ def api_list():
 
 
 def api_job():
+    output = requested_output()
+    if not output:
+        return api_error(400, OUTPUT_ERROR)
     job = read_job(param("id"))
     if not job:
         return api_error(404, "No such job")
-    v = view(job)
+    v = view(job, output)
     if param("log") in ("1", "true"):
         v["log"] = read_log(job["id"])
     emit(v, headers=api_headers())
@@ -848,6 +878,9 @@ def api_retry_stems():
 
 
 def api_file():
+    output = requested_output()
+    if not output:
+        return api_error(400, OUTPUT_ERROR)
     job = read_job(param("id"))
     if not job:
         return api_error(404, "No such job")
@@ -856,6 +889,11 @@ def api_file():
     if job.get("purged"):
         return api_error(410, "The files of this job were deleted; start the song again")
     name = param("name") or job.get("file", "")
+    if output != DEFAULT_OUTPUT and not param("name"):
+        marker = next(marker for tier, _, _, marker in TIERS if tier == OUTPUTS[output][0])
+        name = next((n for n in job.get("files") or [job.get("file", "")] if n.endswith(marker)), None)
+        if not name:
+            return api_error(404, f"This job has no {OUTPUTS[output][1]}")
     if name not in (job.get("files") or [job.get("file")]):   # only files the job produced
         return api_error(404, "No such file in this job")
     path = JOBS / job["id"] / "out" / name
@@ -915,7 +953,7 @@ dialog{width:min(520px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:
 dialog::backdrop{background:rgba(0,0,0,.5)}
 dialog h2{margin:0;font-size:1.125rem;color:var(--fg)}dialog .files{margin:16px 0}dialog form{justify-content:flex-end;margin:0}
 button.linkish[hidden],.btn[hidden]{display:none}
-#updates select{flex:1 1 240px}#updates .auto{display:flex;align-items:center;gap:10px}#updates .auto input{flex:none;width:16px;height:16px;min-height:0;margin:0}
+#urls select{flex:1 1 100%}#updates select{flex:1 1 240px}#updates .auto{display:flex;align-items:center;gap:10px}#updates .auto input{flex:none;width:16px;height:16px;min-height:0;margin:0}
 .url{display:flex;gap:8px;flex:1 1 100%}.url input{font:.8125rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 :root{--bg:#f4f4f4;--surface:#fff;--fg:#2b2b2b;--mute:#5c5c5c;--line:#dcdcdc;--hover:#ebebeb;
 --accent:#ad4b14;--accent-hover:#94400f;--on-accent:#fff;--focus:#ad4b14;--link:#ad4b14;
@@ -1121,17 +1159,25 @@ def integration_url(path):
 
 def integration_dialog():
     """The footer's "Integrations" modal: the addresses to give to another app."""
-    entries = [  # (id, name, path, what it does)
+    headless = "/api/get?q=$s&first=1"
+    entries = [  # (id, name, path, what it does, [(label, path)] to choose the file from)
         ("url-web", "Web UI", "/get?q=$s",
-         "Opens this service in the browser. Search text lists the results to pick from; a song ID or URL starts its job."),
-        ("url-headless", "Headless, first result", "/api/get?q=$s&first=1",
-         "Starts a job for the first search result without asking, and returns the job as JSON."),
+         "Opens this service in the browser. Search text lists the results to pick from; a song ID or URL starts its job. "
+         "The finished job lists each file it made, for you to choose.", None),
+        ("url-headless", "Headless, first result", headless,
+         "Starts a job for the first search result without asking, and returns the job as JSON. When the job is done, "
+         "its file_url downloads the file chosen here. If the job could not make that file, it reports a failure.",
+         [("Best available", headless)] + [(label, f"{headless}&output={value}") for value, (_, label) in OUTPUTS.items()]),
     ]
-    rows = "".join(
-        f'<div class="file"><div class="info"><h3 id="{key}-name">{name}</h3><p class="meta">{note}</p></div>'
-        f'<div class="url"><input id="{key}" readonly value="{esc(integration_url(path))}" aria-labelledby="{key}-name">'
-        f'<button type="button" class="btn alt" data-copy-from="{key}">Copy</button></div></div>'
-        for key, name, path, note in entries)
+    rows = ""
+    for key, name, path, note, choices in entries:
+        select = ""
+        if choices:
+            options = "".join(f'<option value="{esc(integration_url(p))}">{label}</option>' for label, p in choices)
+            select = f'<select data-url-for="{key}" aria-label="File to download" autocomplete="off">{options}</select>'
+        rows += (f'<div class="file"><div class="info"><h3 id="{key}-name">{name}</h3><p class="meta">{note}</p></div>{select}'
+                 f'<div class="url"><input id="{key}" readonly value="{esc(integration_url(path))}" aria-labelledby="{key}-name">'
+                 f'<button type="button" class="btn alt" data-copy-from="{key}">Copy</button></div></div>')
     token = " They contain your access token." if AUTH_TOKEN else ""
     return ('<dialog id="urls" aria-labelledby="urls-title"><h2 id="urls-title">Integrations</h2>'
             f'<p class="meta">Replace <code>$s</code> with the search text.{token}</p>'
@@ -1166,6 +1212,7 @@ DIALOG_JS = """<script>(function(){[].forEach.call(document.querySelectorAll('[d
 var d=document.getElementById(b.dataset.dialog);b.onclick=function(){d.showModal()};
 d.addEventListener('click',function(e){if(e.target!==d)return;var r=d.getBoundingClientRect();
 if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()})});
+document.addEventListener('change',function(e){var k=e.target.dataset.urlFor;if(k)document.getElementById(k).value=e.target.value});
 document.addEventListener('click',function(e){var b=e.target.closest('[data-copy-from]');if(!b)return;
 var i=document.getElementById(b.dataset.copyFrom);
 function ok(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy'},1500)}
