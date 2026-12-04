@@ -8,7 +8,7 @@ the plain tab, the untrimmed YouTube audio and the source's own bar times. It ru
 
 It makes every output that applies: the Guitar Pro file, a pack of the full band and the source's backing video (two
 recordings, each with its own sync), and a pack with the six stems. A missing StemDeck or backing video skips that pack.
-With `--resume` (the "Retry stems" button) it runs steps 3 and 4 again from the files a failed separation left in work/.
+With `--resume` (the "Make stems" button) it runs steps 3 and 4 from the files a job without stems left in work/.
 Steps (printed as [n/4]; parsed by gpsync.py):
     1 tab and audio (song metadata, video points, tab, audio)   2 backing audio   3 stems (StemDeck)   4 pack
 The runner's shared sync lock is released after step 2 (this creates the file named by GPSYNC_LOCK_RELEASE): StemDeck queues its own work, and the
@@ -193,7 +193,7 @@ def build_pack(out, *, title, artist, gp_path, mix_path, stems, video_id, sync_b
     mpak.write_mpak(out, manifest, sync_bytes, gp_path, mix_path, stems, backing=backing)
 
 
-RESUME = "resume.json"   # work/resume.json: what "Retry stems" needs when the separation failed
+RESUME = "resume.json"   # work/resume.json: what "Make stems" needs when a job has no stems
 
 
 def save_resume(work, **state):
@@ -211,7 +211,7 @@ def resume_stems(deadline):
         if not (gp_path.is_file() and mix_path.is_file()):
             raise OSError("missing file")
     except (OSError, ValueError, KeyError):
-        sys.exit("ERROR: The downloaded audio is no longer there, so the stems cannot be retried. Start the song again.")
+        sys.exit("ERROR: The downloaded audio is no longer there, so the stems cannot be made. Start the song again.")
     try:
         stemdeck = check_stemdeck(configured_url())
     except StemDeckError as e:

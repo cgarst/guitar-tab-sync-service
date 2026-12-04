@@ -14,8 +14,9 @@ One job makes each of these files that it can:
 | Better | `<name> (full band + backing).mpak` | Full band and backing track, each with its own sync points | A backing video for the song |
 | Good | `<name>_synced.gp` | Guitar Pro file with embedded full band audio | |
 
-If a pack can't be made, the job logs a warning and keeps the other files. If stem separation fails, select **Retry** on
-the job page. On a CPU, separation takes minutes per song. To cancel a queued or running job, select **Stop**.
+If a pack can't be made, the job logs a warning and keeps the other files. To make missing stems from the audio a job kept,
+select **Make stems** on its job page. On a CPU, separation takes minutes per song. To cancel a queued or running job,
+select **Stop**.
 
 ## Install the desktop app
 
@@ -101,7 +102,7 @@ address and token from **Integrations**. For Docker, add `token=<token>` to each
 | `POST` | `/api/job/stop?id=<id>` | Stop a queued or running job and delete the files it made. |
 | `DELETE` | `/api/job?id=<id>` | Delete a finished or failed job and its files. |
 | `GET` | `/api/job/file?id=<id>` | Download the main file. Add `name=<file>` for another. |
-| `POST` | `/api/job/stems?id=<id>` | Retry failed stem separation. |
+| `POST` | `/api/job/stems?id=<id>` | Make the stems for a finished job that has none. |
 | `GET` | `/healthz` | Check that the service is running. |
 
 To start a job, send `song` (a song ID, song page URL, or search text). Search text returns `409` with a list of matches;

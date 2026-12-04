@@ -703,7 +703,7 @@ def output_files(out_dir):
 
 
 def run_stems(job_id):
-    """The detached runner for "Retry stems": the separation and packing of a done job again, from the audio it kept. It takes no
+    """The detached runner for "Make stems": the separation and packing for a done job, from the audio it kept. It takes no
     sync lock (nothing is downloaded). The job is done again whatever happens: its other outputs are still there, and a failed
     separation is a warning in the log, as in the first run."""
     job = read_job(job_id)
@@ -714,7 +714,7 @@ def run_stems(job_id):
            "GPSYNC_DEADLINE": str(time.time() + MPAK_TIMEOUT - 30)}
     stopped = False
     with open(d / "log.txt", "ab", buffering=0) as log:
-        log.write(b"\n--- Retrying the stems ---\n")
+        log.write(b"\n--- Making the stems ---\n")
         try:
             run_child([PYTHON, str(Path(__file__).resolve().with_name("mpak_job.py")), "--resume"], d / "out", log, env,
                       MPAK_TIMEOUT, should_stop=lambda: stop_requested(job_id))
@@ -735,7 +735,7 @@ def run_stems(job_id):
 
 
 def kept_for_retry(out, job):
-    """The files a done job had before "Retry stems": its outputs and the audio and tab in work/."""
+    """The files a done job had before "Make stems": its outputs and the audio and tab in work/."""
     keep = {out / n for n in job.get("files") or [job.get("file")] if n}
     resume = out / "work" / "resume.json"
     try:
@@ -761,7 +761,7 @@ def retry_stems(job_id):
         if not job:
             return "No such job"
         if not can_retry_stems(job):
-            return "This job's stems cannot be retried" if job["status"] == "done" else f"Job is {job['status']}"
+            return "Stems cannot be made for this job" if job["status"] == "done" else f"Job is {job['status']}"
         (JOBS / job["id"] / STOP).unlink(missing_ok=True)
         job.update(status="running", started=now(), finished=None)
         write_job(job)
@@ -1412,7 +1412,7 @@ def start():
 
 
 def retry_stems_page():
-    """The Retry button of the Best output: separate and pack again on the same job."""
+    """The "Make stems" button of the Best output: separate and pack on the same job."""
     err = retry_stems(param("id"))
     if err and err != "No such job":
         return page("Tab Sync Service", f'<p class="err">{esc(err)}</p><p><a href="/">Back</a></p>', status=409)
@@ -1449,7 +1449,7 @@ def delete_button(job_id, hidden=False):
 
 def stop_button(job):
     retrying = (JOBS / job["id"] / "out" / "work" / "resume.json").is_file() and job.get("files")
-    ask = "Stop retrying the stems?" if retrying else "Stop this job and delete the files it made?"
+    ask = "Stop making the stems?" if retrying else "Stop this job and delete the files it made?"
     return (f'<form method="post" action="/stop" style="margin:0" onsubmit="return confirm(&quot;{ask}&quot;)">'
             f'<input type="hidden" name="id" value="{esc(job["id"])}"><button class="btn alt small">Stop</button></form>')
 
@@ -1505,9 +1505,9 @@ def job_page():
                 action = ""
                 if o["tier"] == "best" and v.get("can_retry_stems"):
                     action = (f'<form method="post" action="/retry-stems" style="margin:0"><input type="hidden" name="id" value="{esc(job["id"])}">'
-                              '<button class="btn alt" title="Separate the stems and pack them again">Retry</button></form>')
+                              '<button class="btn alt" title="Separate the stems and pack them">Make stems</button></form>')
             if o["tier"] == "best" and not o["available"] and DESKTOP and stemdeck_manager.enabled() and not stemdeck_version():
-                info += '<p class="meta"><a href="/">Set up or open StemDeck</a>, then press Retry here.</p>'
+                info += '<p class="meta"><a href="/">Set up or open StemDeck</a>, then press Make stems here.</p>'
             rows.append(f'<div class="file t-{o["tier"]}">{info}</div>{action}</div>')
         parts.append('<h2>Files</h2><div class="files">' + "".join(rows) + "</div>")
     if v.get("stopped"):

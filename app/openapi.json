@@ -624,8 +624,8 @@
     "/api/job/stems": {
       "post": {
         "operationId": "retryStems",
-        "summary": "Retry the stems of a finished job",
-        "description": "Separates the song's stems and packs them again, on the same job, from the audio it kept. Only for a done job whose `can_retry_stems` is true. The job is `running` meanwhile, and `done` again when it ends (poll `getJob`); its other files stay available. Returns `409` when it cannot be retried.",
+        "summary": "Make the stems for a finished job",
+        "description": "Separates the song's stems and packs them, on the same job, from the audio it kept. Only for a done job whose `can_retry_stems` is true. The job is `running` meanwhile, and `done` again when it ends (poll `getJob`); its other files stay available. Returns `409` when the stems cannot be made.",
         "parameters": [
           {
             "$ref": "#/components/parameters/JobId"
@@ -649,7 +649,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Cannot be retried.",
+            "description": "The stems cannot be made.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1086,7 +1086,7 @@
           },
           "can_retry_stems": {
             "type": "boolean",
-            "description": "true: the stems were not made, the audio is still kept and StemDeck is on, so `POST /api/job/stems` can try again."
+            "description": "true: the stems were not made, the audio is still kept and StemDeck is on, so `POST /api/job/stems` can make them."
           },
           "output": {
             "type": "string",
