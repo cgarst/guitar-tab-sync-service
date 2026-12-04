@@ -1,8 +1,21 @@
 #!/bin/sh
-# Build the macOS desktop app (.dmg) for this Mac's architecture: scripts/build-macos.sh [--version X.Y.Z]
+# Build the macOS desktop app (.dmg) for this Mac's architecture, install it and start it:
+# scripts/build-macos.sh [--version X.Y.Z] [--no-run] [--no-install]
 # Installs what is missing with Homebrew: Python 3.12 or newer, Node 22, Rust, and nasm on Intel. Without the Xcode command
 # line tools, it opens their installer and stops. For signing and notarization, see desktop/build.py.
+# Installing closes a running Tab Sync, which stops its jobs. --no-run does not start it; --no-install only builds.
 set -eu
+RUN=1
+INSTALL=1
+n=$#
+while [ "$n" -gt 0 ]; do   # take out our options; the rest go to desktop/build.py
+  arg=$1; shift; n=$((n - 1))
+  case $arg in
+    --no-run) RUN=0 ;;
+    --no-install) INSTALL=0 ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
 [ "$(uname -s)" = Darwin ] || { echo "build-macos.sh runs on macOS only" >&2; exit 1; }
 cd "$(dirname "$0")/../desktop"
 
@@ -42,3 +55,26 @@ python3 fetch_runtime.py
 python3 smoke.py
 python3 build.py "$@"
 python3 smoke.py   # again: signing changes the programs in the runtime
+
+[ "$INSTALL" = 1 ] || exit 0
+
+set -- src-tauri/target/release/bundle/dmg/*.dmg   # build.py leaves exactly one
+mount=$(mktemp -d)
+trap 'hdiutil detach "$mount" -quiet 2>/dev/null || true; rmdir "$mount" 2>/dev/null || true' EXIT
+hdiutil attach "$1" -mountpoint "$mount" -nobrowse -readonly -quiet
+[ -d "$mount/Tab Sync.app" ] || { echo "Tab Sync.app is not in $1" >&2; exit 1; }
+
+running="/Tab Sync.app/Contents/MacOS/"
+if pgrep -f "$running" >/dev/null; then
+  echo "Closing Tab Sync..."
+  osascript -e 'tell application id "net.zathu.tabsync" to quit' >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$running" >/dev/null || break; sleep 1; done
+  pkill -f "$running" || true
+fi
+
+app="/Applications/Tab Sync.app"
+rm -rf "$app"
+ditto "$mount/Tab Sync.app" "$app"
+if codesign -dv "$app" 2>&1 | grep -q "Signature=adhoc"; then xattr -cr "$app"; fi
+echo "Installed $app"
+[ "$RUN" = 0 ] || open "$app"

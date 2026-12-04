@@ -50,11 +50,12 @@ winget on Windows (plus the Visual Studio C++ build tools). On a Mac without the
 their installer; run it again afterwards.
 
 ```sh
-scripts/build-macos.sh     # on a Mac: a .dmg for its architecture
-scripts/build-windows.sh   # on x64 Windows, in Git Bash: an NSIS installer
+scripts/build-macos.sh     # on a Mac: build for its architecture, install in /Applications, start
+scripts/build-windows.sh   # on x64 Windows, in Git Bash: build, install for the current user, start
 ```
 
-The installer is under `desktop/src-tauri/target/release/bundle/`. Both accept `--version X.Y.Z`. Each one then installs the
+The installer is under `desktop/src-tauri/target/release/bundle/`. Installing closes a running Tab Sync, which stops its jobs.
+Both accept `--version X.Y.Z`, `--no-run` (install without starting) and `--no-install` (only build). Each one then installs the
 Node packages, assembles the bundled runtime (`desktop/fetch_runtime.py` downloads Python, Deno and the downloader, and
 builds ffmpeg on macOS), checks it (`desktop/smoke.py`) and builds the installer (`desktop/build.py`).
 

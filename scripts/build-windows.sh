@@ -1,8 +1,21 @@
 #!/bin/sh
-# Build the Windows desktop app (NSIS installer): scripts/build-windows.sh [--version X.Y.Z]
+# Build the Windows desktop app (NSIS installer), install it and start it:
+# scripts/build-windows.sh [--version X.Y.Z] [--no-run] [--no-install]
 # Run it on x64 Windows in Git Bash. Installs what is missing with winget: Python 3.12 or newer, Node 22, Rust (MSVC
 # toolchain) and the Visual Studio C++ build tools. Windows may ask for permission.
+# Installing closes a running Tab Sync, which stops its jobs. --no-run does not start it; --no-install only builds.
 set -eu
+RUN=1
+INSTALL=1
+n=$#
+while [ "$n" -gt 0 ]; do   # take out our options; the rest go to desktop/build.py
+  arg=$1; shift; n=$((n - 1))
+  case $arg in
+    --no-run) RUN=0 ;;
+    --no-install) INSTALL=0 ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
 case "$(uname -s)" in
   MINGW*|MSYS*) ;;
   *) echo "build-windows.sh runs on Windows only, in Git Bash" >&2; exit 1 ;;
@@ -64,3 +77,19 @@ npm ci
 "$PYTHON" fetch_runtime.py
 "$PYTHON" smoke.py
 "$PYTHON" build.py "$@"
+
+[ "$INSTALL" = 1 ] || exit 0
+
+set -- src-tauri/target/release/bundle/nsis/*.exe   # build.py leaves exactly one
+if tasklist //FI "IMAGENAME eq tab-sync.exe" | grep -qi tab-sync.exe; then
+  echo "Closing Tab Sync..."
+  taskkill //IM tab-sync.exe >/dev/null 2>&1 || true
+  sleep 5
+  taskkill //F //T //IM tab-sync.exe >/dev/null 2>&1 || true
+fi
+echo "Installing Tab Sync..."
+"$1" //S   # silent, for the current user; Git Bash turns //S into /S
+app="$LOCAL/Tab Sync/tab-sync.exe"
+[ -x "$app" ] || { echo "Installed, but $app was not found, so it was not started" >&2; exit 1; }
+echo "Installed $app"
+if [ "$RUN" = 1 ]; then "$app" >/dev/null 2>&1 & fi
