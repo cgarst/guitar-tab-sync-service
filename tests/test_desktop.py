@@ -88,6 +88,19 @@ class Desktop(unittest.TestCase):
         p.stdin.close()
         p.wait(timeout=20)
 
+    def test_health_counts_what_quitting_would_stop(self):
+        p = self.start(GPSYNC_DESKTOP="1")
+
+        def active():
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/healthz", timeout=10) as r:
+                return json.load(r)["active"]
+
+        self.assertEqual(active(), 0)
+        self.start_job()
+        self.assertEqual(active(), 1)
+        p.stdin.close()
+        p.wait(timeout=20)
+
     def test_the_integrations_dialog_carries_the_token(self):
         self.start(AUTH_TOKEN="sekret", PUBLIC_BASE_URL=f"http://127.0.0.1:{self.port}", GPSYNC_DESKTOP="1")
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?token=sekret", timeout=10) as r:

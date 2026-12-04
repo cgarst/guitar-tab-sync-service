@@ -22,10 +22,16 @@ Use it as a **desktop app** or run it with **Docker**. Both have the same web UI
 
 ## Desktop app (Windows and macOS)
 
-No Docker, Python or terminal needed. Download the alpha from this repository's
-[releases](https://github.com/cgarst/guitar-tab-sync-service/releases/tag/alpha): the `.exe` for Windows, or the `.dmg` for
+No Docker, Python or terminal needed. Download the newest build from this repository's
+[releases](https://github.com/cgarst/guitar-tab-sync-service/releases): the `.exe` for Windows, or the `.dmg` for
 your Mac (`aarch64` for Apple Silicon, `x64` for Intel). The Windows installer is not signed, so SmartScreen warns: choose
-**More info**, then **Run anyway**. There is no automatic update yet.
+**More info**, then **Run anyway**.
+
+- **Updates**, at the foot of every page, picks the channel (stable, beta or alpha), checks for a newer version and
+  installs it when you press **Install and restart**. Beta also takes newer stable releases, and alpha takes newer beta or
+  stable ones. If your channel has had no release for 90 days, or is marked as stopped, a less stable one is suggested; the
+  app never switches by itself. Moving to a more stable channel does not downgrade. Builds from before the updater have to
+  be replaced by hand once.
 
 - Downloads from a finished job go to `Downloads/Tab Sync`.
 - **Stems** need [StemDeck](https://github.com/stemdeckapp/stemdeck), a separate AGPL-3.0 app. The front page offers what
@@ -39,7 +45,8 @@ your Mac (`aarch64` for Apple Silicon, `x64` for Intel). The Windows installer i
 
 Settings are in `settings.json` (`~/Library/Application Support/net.zathu.tabsync/` on macOS,
 `%APPDATA%\net.zathu.tabsync\` on Windows); restart the app after editing it. `stemdeck_url` points at another StemDeck,
-`stemdeck_path` at your StemDeck when it is not found, `youtube_proxy_url` and `download_dir` do what they say. The server's
+`stemdeck_path` at your StemDeck when it is not found, `youtube_proxy_url` and `download_dir` do what they say.
+`update_channel` and `check_updates` are what the Updates dialog sets. The server's
 log is `server.log` in `~/Library/Application Support/net.zathu.tabsync/` or `%LOCALAPPDATA%\net.zathu.tabsync\`.
 
 ### Building it
@@ -60,8 +67,13 @@ Node packages, assembles the bundled runtime (`desktop/fetch_runtime.py` downloa
 builds ffmpeg on macOS), checks it (`desktop/smoke.py`) and builds the installer (`desktop/build.py`).
 
 On macOS, `build.py` signs with a Developer ID and notarizes when `desktop/.env` (git-ignored) or the environment has the
-settings listed at the top of that file. `.github/workflows/alpha.yml` builds on every push to `main` that touches the app and
-replaces the single `alpha` release. For it to sign, run `desktop/set_github_secrets.sh` once.
+settings listed at the top of that file. With an updater signing key there too, the build also makes the signed package that
+installed apps update from.
+
+`.github/workflows/alpha.yml` publishes an alpha on every push to `main` that touches the app; run it by hand to publish a
+beta or stable release. Before it can, run `desktop/set_github_secrets.sh` once. The base version is in
+`desktop/src-tauri/tauri.conf.json`; raise it after a beta or stable release (see `desktop/release.py`). Keep a copy of the
+updater key and its password: installed apps accept nothing signed with another.
 
 ## Docker
 

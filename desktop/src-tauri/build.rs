@@ -1,1 +1,5 @@
-fn main() { tauri_build::build() }
+fn main() {
+    // Declaring the app's commands gives each a permission, which the capabilities then grant.
+    let commands = tauri_build::AppManifest::new().commands(&["update_status", "update_settings", "update_check", "update_install"]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands)).expect("the build script failed");
+}

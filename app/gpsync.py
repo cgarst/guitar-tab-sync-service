@@ -759,7 +759,16 @@ def opensearch():
 def health():
     if not authorized("health"):  # liveness stays open for the container healthcheck, but says nothing else
         return emit({"ok": True}, headers=api_headers())
-    emit({"ok": True, "release": upstream_release(), "stems": bool(stemdeck_module.configured_url())}, headers=api_headers())
+    info = {"ok": True, "release": upstream_release(), "stems": bool(stemdeck_module.configured_url())}
+    if DESKTOP:
+        info["active"] = active_work()   # the app asks before it quits to install an update
+    emit(info, headers=api_headers())
+
+
+def active_work():
+    """How much quitting now would stop: queued and running jobs, and a StemDeck install."""
+    jobs = sum(j["status"] in ("queued", "running") for j in all_jobs())
+    return jobs + (stemdeck_manager.enabled() and stemdeck_manager.status()["state"] == "installing")
 
 
 # --------------------------------------------------------------------------- #
@@ -777,6 +786,8 @@ button.linkish:hover{color:var(--fg);background:none}
 dialog{width:min(520px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:20px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:var(--r-lg)}
 dialog::backdrop{background:rgba(0,0,0,.5)}
 dialog h2{margin:0;font-size:1.125rem;color:var(--fg)}dialog .files{margin:16px 0}dialog form{justify-content:flex-end;margin:0}
+button.linkish[hidden],.btn[hidden]{display:none}
+#updates select{flex:1 1 240px}#updates .auto{display:flex;align-items:center;gap:10px}#updates .auto input{flex:none;width:16px;height:16px;min-height:0;margin:0}
 .url{display:flex;gap:8px;flex:1 1 100%}.url input{font:.8125rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 :root{--bg:#f4f4f4;--surface:#fff;--fg:#2b2b2b;--mute:#5c5c5c;--line:#dcdcdc;--hover:#ebebeb;
 --accent:#ad4b14;--accent-hover:#94400f;--on-accent:#fff;--focus:#ad4b14;--link:#ad4b14;
@@ -1034,15 +1045,72 @@ function old(){i.select();try{document.execCommand('copy')&&ok()}catch(x){}}
 if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(i.value).then(ok,old);else old()})})()</script>"""
 
 
+def updates_dialog():
+    """Desktop only: the footer's "Updates" modal. The app itself does the updating; UPDATES_JS asks it."""
+    options = "".join(f'<option value="{value}">{label}</option>' for value, label in (
+        ("stable", "Stable"), ("beta", "Beta, and newer stable releases"), ("alpha", "Alpha, and newer beta or stable releases")))
+    return ('<dialog id="updates" aria-labelledby="updates-title"><h2 id="updates-title">Updates</h2>'
+            '<div class="files"><div class="file"><div class="info"><p id="up-state" role="status"></p>'
+            '<p class="meta" id="up-version"></p><p class="meta" id="up-notes" style="white-space:pre-wrap"></p>'
+            '<p class="meta err" id="up-error"></p></div><div class="actions" style="margin:0">'
+            '<button type="button" class="btn small" id="up-install" hidden></button>'
+            '<button type="button" class="btn alt small" id="up-switch" hidden></button>'
+            '<button type="button" class="btn alt small" id="up-check">Check now</button></div></div>'
+            f'<div class="file"><div class="info"><h3><label for="up-channel">Channel</label></h3></div><select id="up-channel">{options}</select></div>'
+            '<div class="file"><label class="auto"><input type="checkbox" id="up-auto"> Check for updates automatically</label></div></div>'
+            '<form method="dialog"><button class="btn alt small">Close</button></form></dialog>')
+
+
+# Shows what the app's updater says (desktop/src-tauri/src/updates.rs). The footer link appears only inside the app, and
+# says when there is an update.
+UPDATES_JS = r"""<script>(function(){var t=window.__TAURI__;if(!t)return;
+function el(i){return document.getElementById(i)}
+var link=document.querySelector('[data-dialog=updates]'),box=el('updates'),install=el('up-install'),other=el('up-switch'),
+check=el('up-check'),channel=el('up-channel'),auto=el('up-auto'),last=null,timer;
+function cap(s){return s.charAt(0).toUpperCase()+s.slice(1)}
+function show(s){last=s;link.hidden=false;var idle=s.phase==='idle',u=s.update,w=s.switch_to,text,notes='';
+if(s.phase==='checking')text='Checking for updates…';
+else if(s.phase==='downloading')text='Downloading'+(s.percent==null?'…':' '+s.percent+'%');
+else if(s.phase==='installing')text='Installing. The app restarts when it is done.';
+else if(u){text='Version '+u.version+' is available.';notes=u.notes;
+if(s.busy)text+=' Installing now stops what is still running.'}
+else if(w){text='The '+s.channel+' channel has had no new release in a while. '+cap(w.channel)+' version '+w.version+' is available.';notes=w.notes}
+else if(!s.checked)text='Not checked yet.';
+else if(s.error)text='Could not check for updates.';
+else if(!s.latest)text='No release was found on the '+s.channel+' channel.';
+else if(s.latest!==s.version)text='You have a newer version than the latest '+s.channel+' release ('+s.latest+'). You will move over when '+s.channel+' passes it.';
+else text='You are up to date.';
+el('up-state').textContent=text;el('up-version').textContent='Installed: '+s.version;el('up-notes').textContent=notes;
+el('up-error').textContent=s.error||'';
+install.hidden=!u||!idle;install.textContent=s.busy?'Install anyway':'Install and restart';
+other.hidden=!w||!!u||!idle;if(w)other.textContent='Switch to '+cap(w.channel);
+check.disabled=channel.disabled=auto.disabled=!idle;
+if(document.activeElement!==channel)channel.value=s.channel;auto.checked=s.automatic;
+link.textContent=u?'Update available':'Updates'}
+function failed(e){el('up-error').textContent=String(e)}
+function poll(){clearTimeout(timer);t.core.invoke('update_status').then(show,failed).then(function(){
+clearTimeout(timer);timer=setTimeout(poll,box.open||last&&last.phase!=='idle'?500:15000)})}
+function call(name,args){t.core.invoke(name,args).then(show,failed).then(poll)}
+function save(c){call('update_settings',{channel:c,automatic:auto.checked})}
+link.addEventListener('click',poll);
+check.onclick=function(){call('update_check')};
+install.onclick=function(){call('update_install',{force:!!(last&&last.busy)})};
+other.onclick=function(){save(last.switch_to.channel)};
+channel.onchange=function(){save(channel.value)};
+auto.onchange=function(){save(last.channel)};
+poll()})()</script>"""
+
+
 def footer_link(dialog, label):
     return f'<button type="button" class="linkish" data-dialog="{dialog}" aria-haspopup="dialog">{label}</button>'
 
 
 def page(title, body, refresh=0, status=200, stemdeck=None):
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
+    updates_link = footer_link("updates", "Updates").replace("<button", "<button hidden", 1) if DESKTOP else ""
     emit(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>{meta}
-{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{footer_link("urls", "Integrations")}{footer_link("oss", "Open source")}{GH_LINK}</footer>{integration_dialog()}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{DESKTOP_JS if DESKTOP else ""}</body></html>""",
+{THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{footer_link("urls", "Integrations")}{updates_link}{footer_link("oss", "Open source")}{GH_LINK}</footer>{integration_dialog()}{updates_dialog() if DESKTOP else ""}{open_source_dialog(stemdeck)}</main>{THEME_JS}{DIALOG_JS}{DESKTOP_JS + UPDATES_JS if DESKTOP else ""}</body></html>""",
          status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
 
 

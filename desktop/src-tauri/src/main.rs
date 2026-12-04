@@ -2,6 +2,9 @@
 //! the server (and with it any running job) when the app quits. All the work is done by `app/` in Python.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod channels;
+mod updates;
+
 use std::{
     fs,
     io::{Read, Write},
@@ -20,6 +23,8 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
+use crate::channels::Channel;
+
 /// The port tried first. Not 8000 (StemDeck's) or 8080 (the Docker service's).
 const DEFAULT_PORT: u16 = 47810;
 
@@ -36,6 +41,11 @@ struct Settings {
     youtube_proxy_url: String,
     /// Where downloaded files go; empty means "Tab Sync" in the Downloads folder.
     download_dir: String,
+    /// "alpha", "beta" or "stable": the least stable build to update to. Empty until the first start, which fills in the
+    /// channel of the installed build.
+    update_channel: String,
+    /// Whether to look for updates by itself. Installing always asks.
+    check_updates: bool,
 }
 
 impl Default for Settings {
@@ -47,8 +57,16 @@ impl Default for Settings {
             stemdeck_path: String::new(),
             youtube_proxy_url: String::new(),
             download_dir: String::new(),
+            update_channel: String::new(),
+            check_updates: true,
         }
     }
+}
+
+/// Where the server listens, once the settings are read.
+struct Address {
+    port: u16,
+    token: String,
 }
 
 #[derive(Default)]
@@ -74,6 +92,34 @@ fn load_settings(dir: &Path) -> Result<Settings, String> {
     write_private(&path, &serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(settings)
+}
+
+/// The channel and whether to check by itself. A new installation is put on its own build's channel, and that is saved,
+/// so that moving to a more stable build later does not change the channel.
+fn update_preferences(app: &AppHandle, build: Channel) -> (Channel, bool) {
+    let read = app.path().app_config_dir().ok().and_then(|dir| fs::read_to_string(dir.join("settings.json")).ok());
+    let settings: Settings = read.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let channel = Channel::parse(&settings.update_channel).unwrap_or(build);
+    if settings.update_channel.is_empty() {
+        let _ = save_update_preferences(app, channel, settings.check_updates);
+    }
+    (channel, settings.check_updates)
+}
+
+fn save_update_preferences(app: &AppHandle, channel: Channel, automatic: bool) -> Result<(), String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    write_update_preferences(&dir.join("settings.json"), channel, automatic)
+}
+
+/// Only the two values change: anything else the user has edited since the start stays.
+fn write_update_preferences(path: &Path, channel: Channel, automatic: bool) -> Result<(), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut settings: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not valid: {e}", path.display()))?;
+    settings.insert("update_channel".into(), channel.name().into());
+    settings.insert("check_updates".into(), automatic.into());
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    write_private(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// The settings hold the token, so only this user may read them.
@@ -190,6 +236,43 @@ fn healthy(port: u16, token: &str) -> bool {
     false
 }
 
+/// One request to our server: the body of its reply.
+fn fetch(port: u16, path: &str) -> Option<String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut reply = Vec::new();
+    // A timeout after the whole body has arrived is not a failure.
+    let _ = stream.read_to_end(&mut reply);
+    String::from_utf8(reply).ok()?.split_once("\r\n\r\n").map(|(_, body)| body.to_string())
+}
+
+/// How many jobs (or a StemDeck install) quitting now would stop. None when the server does not answer.
+fn active_jobs(app: &AppHandle) -> u64 {
+    let Some((port, token)) = app.try_state::<Address>().map(|a| (a.port, a.token.clone())) else { return 0 };
+    fetch(port, &format!("/healthz?token={token}"))
+        .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+        .and_then(|health| health["active"].as_u64())
+        .unwrap_or(0)
+}
+
+/// After an update that failed to install: Windows has stopped the server by then.
+fn restart_server_if_stopped(app: &AppHandle) {
+    if app.state::<Server>().0.lock().unwrap().is_some() {
+        return;
+    }
+    let Some(window) = app.get_webview_window("main") else { return };
+    let Ok(config) = app.path().app_config_dir() else { return };
+    match load_settings(&config).and_then(|s| start_server(app, &s).map(|started| (s, started))) {
+        Ok((settings, (child, log))) => {
+            *app.state::<Server>().0.lock().unwrap() = Some(child);
+            open_when_ready(app.clone(), window, settings.port, settings.token, log);
+        }
+        Err(message) => show_error(&window, &message),
+    }
+}
+
 fn show_error(window: &WebviewWindow, message: &str) {
     let text = serde_json::to_string(message).unwrap_or_default();
     // The loading page may still be loading, so retry until its element is there.
@@ -211,7 +294,9 @@ fn open_when_ready(app: AppHandle, window: WebviewWindow, port: u16, token: Stri
                 break;
             }
             if exited || Instant::now() > deadline {
-                return show_error(&window, &format!("Tab Sync could not start. Details are in\n{}", log.display()));
+                show_error(&window, &format!("Tab Sync could not start. Details are in\n{}", log.display()));
+                // A newer version may be the cure, and the loading page can install it.
+                return updates::check(&app);
             }
             thread::sleep(Duration::from_millis(200));
         }
@@ -303,13 +388,20 @@ fn setup(app: &AppHandle) -> Result<(), String> {
         _ => app.path().download_dir().map_err(|e| e.to_string())?.join("Tab Sync"),
     };
     let port = settings.as_ref().map(|s| s.port).unwrap_or(DEFAULT_PORT);
+    if let Ok(s) = &settings {
+        app.manage(Address { port, token: s.token.clone() });
+    }
+    updates::start(app, port)?;
     let window = create_window(app, port, download_dir).map_err(|e| e.to_string())?;
     match settings.and_then(|s| start_server(app, &s).map(|started| (s, started))) {
         Ok((settings, (child, log))) => {
             *app.state::<Server>().0.lock().unwrap() = Some(child);
             open_when_ready(app.clone(), window, settings.port, settings.token, log);
         }
-        Err(message) => show_error(&window, &message),
+        Err(message) => {
+            show_error(&window, &message);
+            updates::check(app);
+        }
     }
     Ok(())
 }
@@ -323,6 +415,13 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            updates::update_status,
+            updates::update_settings,
+            updates::update_check,
+            updates::update_install
+        ])
         .manage(Server::default())
         .setup(|app| Ok(setup(app.handle())?))
         .build(tauri::generate_context!())
@@ -337,6 +436,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_channel_keeps_other_settings() {
+        let dir = std::env::temp_dir().join(format!("tabsync-channel-{}", std::process::id()));
+        let first = load_settings(&dir).unwrap();
+        assert!(first.update_channel.is_empty() && first.check_updates);
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"token": "abc", "mine": 1}"#).unwrap();
+        write_update_preferences(&path, Channel::Beta, false).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved, serde_json::json!({"token": "abc", "mine": 1, "update_channel": "beta", "check_updates": false}));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_taken_name_gets_a_number() {

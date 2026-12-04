@@ -1,18 +1,32 @@
-# Builds the desktop app for Windows and macOS and publishes it as the alpha release. There is only ever one: the previous
-# alpha (its release and its tag) is deleted once the new one has all its files.
-name: Desktop alpha
+# Builds the desktop app for Windows and macOS and publishes it to an update channel. A push to main makes an alpha; beta
+# and stable are made by running the workflow by hand. Each build is a release of its own (v<version>), and the permanent
+# "updates" release holds <channel>.json, which installed apps read. See desktop/release.py for how versions are numbered.
+#
+# To say a channel gets no more releases, so that its users are offered another at once (rather than after 90 days):
+#   gh release download updates -p stable.json && python3 desktop/release.py retire stable.json
+#   gh release upload updates stable.json --clobber
+name: Desktop release
 
 on:
   push:
     branches: [main]
     paths: ["app/**", "desktop/**", "tests/**", ".github/workflows/alpha.yml"]
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Update channel
+        type: choice
+        options: [alpha, beta, stable]
+        default: alpha
 
 permissions:
   contents: read
 
+env:
+  CHANNEL: ${{ inputs.channel || 'alpha' }}
+
 concurrency:
-  group: desktop-alpha
+  group: desktop-${{ inputs.channel || 'alpha' }}
   cancel-in-progress: false
 
 jobs:
@@ -40,10 +54,27 @@ jobs:
           for t in tests/test_*.py; do echo "::group::$t"; python "$t" || { echo "::error::$t failed"; failed=1; }; echo "::endgroup::"; done
           exit $failed
 
-  build:
+  version:
     needs: test
     # A release is made from main only.
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the updater signing key is there
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: test -n "$KEY" || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set; run desktop/set_github_secrets.sh"; exit 1; }
+      - name: Choose the version
+        id: version
+        run: |
+          version=$(python3 desktop/release.py version --channel "$CHANNEL" --run "${{ github.run_number }}")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -117,7 +148,10 @@ jobs:
             echo "::warning::ASC_* secrets are not set; skipping notarization"
           fi
       - name: Build the installer
-        run: python desktop/build.py --version "0.1.0-alpha.${{ github.run_number }}"
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: python desktop/build.py --version "${{ needs.version.outputs.version }}"
       - name: Check the runtime as signed
         if: runner.os == 'macOS'
         run: python desktop/smoke.py
@@ -134,28 +168,33 @@ jobs:
           name: ${{ matrix.name }}
           path: |
             desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz*
             desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/nsis/*.exe.sig
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
       MAC_SIGNED: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 != '' && secrets.ASC_KEY_CONTENT != '' }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
-      - name: Replace the alpha release
+      - name: Write the channel's manifest
+        run: python3 desktop/release.py manifest --channel "$CHANNEL" --version "$VERSION" --repo "$GH_REPO" --files files --out publish/assets
+      - name: Publish the release
         run: |
-          version="0.1.0-alpha.${{ github.run_number }}"
           {
-            echo "Desktop alpha $version, built from ${GITHUB_SHA}. Each new alpha replaces this one."
+            echo "Tab Sync $VERSION ($CHANNEL), built from ${GITHUB_SHA}."
             echo
             echo "- Windows: run the \`.exe\`. It is not signed, so SmartScreen warns: choose More info, then Run anyway."
             if [ "$MAC_SIGNED" = true ]; then
@@ -163,14 +202,25 @@ jobs:
             else
               echo "- macOS: open the \`.dmg\`, drag the app to Applications, then run \`xattr -dr com.apple.quarantine \"/Applications/Tab Sync.app\"\` (this build is not notarized)."
             fi
-            echo "- There is no automatic update yet."
+            echo "- An installed app updates itself from the Updates link at the foot of its pages."
           } > notes.md
-          # 1. Upload everything to a draft. If this fails, the current alpha is still there.
-          gh release delete alpha-next --yes 2>/dev/null || true
-          gh release create alpha-next files/* --draft --prerelease --target "$GITHUB_SHA" --title "Tab Sync $version" --notes-file notes.md
-          # 2. Remove every earlier alpha, with its tag.
-          gh release list --limit 100 --json tagName --jq '.[].tagName | select(startswith("alpha") and . != "alpha-next")' |
+          if [ "$CHANNEL" = stable ]; then kind=--latest; else kind="--prerelease --latest=false"; fi
+          # A draft first, so a release is only seen once it has all its files.
+          gh release delete "v$VERSION" --yes 2>/dev/null || true
+          gh release create "v$VERSION" publish/assets/* --draft --target "$GITHUB_SHA" --title "Tab Sync $VERSION" --notes-file notes.md
+          gh release edit "v$VERSION" --draft=false $kind
+      - name: Point the channel at it
+        run: |
+          gh release view updates >/dev/null 2>&1 ||
+            gh release create updates --prerelease --latest=false --target "$GITHUB_SHA" --title "Update manifests" \
+              --notes "Read by installed apps. Nothing here is meant to be downloaded by hand."
+          gh release upload updates "publish/$CHANNEL.json" --clobber
+      - name: Remove old builds
+        if: env.CHANNEL != 'stable'
+        run: |
+          # The three newest of this channel stay, so a download in progress is not cut off.
+          gh release list --limit 200 --json tagName --jq '.[].tagName' |
+            { grep -E "^v[0-9.]+-$CHANNEL\.[0-9]+$" || true; } | tail -n +4 |
             while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done
-          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/alpha" 2>/dev/null || true
-          # 3. Publish the new one under the tag "alpha".
-          gh release edit alpha-next --tag alpha --draft=false --prerelease --latest=false
+          # The single "alpha" release of builds from before the updater.
+          if [ "$CHANNEL" = alpha ]; then gh release delete alpha --yes --cleanup-tag 2>/dev/null || true; fi

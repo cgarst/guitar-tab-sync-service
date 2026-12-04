@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "loading",
+  "description": "The loading page, which can install an update when the server cannot start. The server's pages get the same through updates.rs.",
+  "windows": ["main"],
+  "permissions": ["allow-update-status", "allow-update-install"]
+}
