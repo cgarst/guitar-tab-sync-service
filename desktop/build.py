@@ -84,6 +84,10 @@ def main():
                 print("WARNING: no App Store Connect API key, so the build is signed but not notarized", flush=True)
         else:
             print("WARNING: no Developer ID identity, so the build is only ad-hoc signed", flush=True)
+    if mac:
+        # Skips the step of the disk image script that arranges its window through Finder. With Finder looking at the
+        # volume, unmounting it can fail ("Resource busy"), and the build with it.
+        env["CI"] = "true"
     shutil.rmtree(BUNDLE, ignore_errors=True)
     npx = shutil.which("npx") or sys.exit("npx was not found")
     subprocess.run([npx, "tauri", "build", "--bundles", "dmg" if mac else "nsis", "--config", json.dumps(config)],
