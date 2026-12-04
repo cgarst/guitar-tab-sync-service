@@ -952,7 +952,7 @@ button.linkish:hover{color:var(--fg);background:none}
 dialog{width:min(520px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:20px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:var(--r-lg)}
 dialog::backdrop{background:rgba(0,0,0,.5)}
 dialog h2{margin:0;font-size:1.125rem;color:var(--fg)}dialog .files{margin:16px 0}dialog form{justify-content:flex-end;margin:0}
-button.linkish[hidden],.btn[hidden]{display:none}
+button.linkish[hidden],.btn[hidden],progress[hidden]{display:none}
 #urls select{flex:1 1 100%}#updates select{flex:1 1 240px}#updates .auto{display:flex;align-items:center;gap:10px}#updates .auto input{flex:none;width:16px;height:16px;min-height:0;margin:0}
 .url{display:flex;gap:8px;flex:1 1 100%}.url input{font:.8125rem ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 :root{--bg:#f4f4f4;--surface:#fff;--fg:#2b2b2b;--mute:#5c5c5c;--line:#dcdcdc;--hover:#ebebeb;
@@ -1126,9 +1126,16 @@ def stemdeck_section(answering):
     elif s["add_gpu"] and state != "installing":
         text += " An NVIDIA GPU was found, but the installed version uses only the processor."
         buttons.insert(0, _stemdeck_button("install", "Switch to the NVIDIA version"))
+    # What a search has to offer before it can make stems, for STEMDECK_REMIND_JS. "none": nothing to start (not installed).
+    if answering:
+        need = "ready"
+    elif state == "external":
+        need = "open"
+    else:
+        need = {"stopped": "start", "starting": "wait"}.get(state, "none")
     error = f'<p class="meta err">{esc(s["error"])}</p>' if s["error"] else ""
     dot = {"Ready": "done", "Starting": "running", "Installing": "running"}.get(title, "queued")
-    return (f'<div id="stemdeck"><h2>Stems</h2><div class="files"><div class="file"><div class="info">'
+    return (f'<div id="stemdeck" data-need="{need}"><h2>Stems</h2><div class="files"><div class="file"><div class="info">'
             f'<span class="pill s-{dot}">{title}</span><p class="meta">{esc(text)}</p>{error}{bar}</div>'
             f'<div class="actions" style="margin:0">{"".join(buttons)}</div></div></div></div>')
 
@@ -1138,6 +1145,41 @@ STEMDECK_POLL_JS = """<script>(function(){function poll(){fetch(location.pathnam
 .then(function(r){return r.ok?r.text():null}).then(function(t){var n=t&&new DOMParser().parseFromString(t,'text/html').getElementById('stemdeck'),
 c=document.getElementById('stemdeck');if(n&&c&&n.outerHTML!==c.outerHTML&&!c.querySelector('[data-armed]'))c.replaceWith(n)})
 .catch(function(){}).then(function(){setTimeout(poll,2000)})}setTimeout(poll,2000)})()</script>"""
+
+
+# Shown when a search is sent while the desktop app's StemDeck is not running.
+STEMDECK_REMIND_DIALOG = (
+    '<dialog id="remind" aria-labelledby="remind-title"><h2 id="remind-title"></h2><p class="meta" id="remind-text" role="status"></p>'
+    '<p class="meta err" id="remind-error" role="alert"></p><progress id="remind-bar" hidden></progress>'
+    '<div class="actions"><button type="button" class="btn small" id="remind-start"></button>'
+    '<button type="button" class="btn alt small" id="remind-skip">Skip stems</button>'
+    '<button type="button" class="btn alt small" id="remind-cancel">Cancel</button></div></dialog>')
+
+# Holds the search while StemDeck is not running: start it and search once it answers, or search without it. The Stems card
+# says which applies (data-need). Closing the dialog drops the search; a StemDeck already starting carries on.
+STEMDECK_REMIND_JS = """<script>(function(){var f=document.getElementById('search'),d=document.getElementById('remind');if(!f||!d)return;
+function el(n){return document.getElementById('remind-'+n)}var go=el('start'),run=0,need;
+function card(t){return new DOMParser().parseFromString(t,'text/html').getElementById('stemdeck')}
+function load(url,o){return fetch(url,Object.assign({credentials:'same-origin',cache:'no-store'},o)).then(function(r){
+if(!r.ok)throw 0;return r.text()}).then(card)}
+function send(){run++;d.close();f.submit()}
+function ask(n,error){run++;need=n;var open=n==='open';el('title').textContent="StemDeck isn't running";
+el('text').textContent=(open?'Open':'Start')+' it to get stems with this song, or skip them.';el('error').textContent=error||'';
+el('bar').hidden=true;go.hidden=false;go.textContent=(open?'Open':'Start')+' StemDeck';el('skip').textContent='Skip stems'}
+function wait(){el('title').textContent='Waiting for StemDeck';
+el('text').textContent='Your search continues when StemDeck is ready. On its first run, finish the setup in its window.';
+el('error').textContent='';el('bar').hidden=false;go.hidden=true}
+function watch(mine){load('/').catch(function(){}).then(function(c){if(mine!==run)return;var n=c&&c.dataset.need,e=c&&c.querySelector('.err');
+if(n==='ready')return send();if(n==='none'||n==='start')return ask('start',e?e.textContent:'StemDeck quit before it was ready.');
+setTimeout(function(){if(mine===run)watch(mine)},1000)})}
+go.onclick=function(){var mine=++run;wait();
+load('/stemdeck',{method:'POST',body:new URLSearchParams({action:need})}).then(function(c){if(mine!==run)return;
+var e=c&&c.querySelector('.err');if(e)return ask(need,e.textContent);watch(mine)})
+.catch(function(){if(mine===run)ask(need,'StemDeck could not be started.')})};
+el('skip').onclick=send;el('cancel').onclick=function(){d.close()};d.addEventListener('close',function(){run++});
+f.addEventListener('submit',function(e){var c=document.getElementById('stemdeck'),n=c&&c.dataset.need;
+if(n!=='start'&&n!=='open'&&n!=='wait')return;e.preventDefault();
+if(n==='wait'){var mine=++run;need='start';wait();watch(mine)}else ask(n);d.showModal()})})()</script>"""
 
 
 def stemdeck_page():
@@ -1334,10 +1376,11 @@ def index():
         stems_note, card = "", stemdeck_section(sd)   # the desktop app manages StemDeck: a card under the box, not a warning
     page("Tab Sync Service", f"""
 <h1>Tab Sync Service</h1><p class="sub">Tab, full band and backing audio, and stems.</p>
-{stems_note}<form method="post" action="/get">
+{stems_note}<form method="post" action="/get" id="search">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
 <button>Download</button></form>
-{card}{recent}""" + (STEMDECK_POLL_JS if DESKTOP and stemdeck_manager.enabled() else ""), stemdeck=sd)
+{card}{recent}""" + (STEMDECK_REMIND_DIALOG + STEMDECK_REMIND_JS if card else "")
+         + (STEMDECK_POLL_JS if DESKTOP and stemdeck_manager.enabled() else ""), stemdeck=sd)
 
 
 def results_page(query):
