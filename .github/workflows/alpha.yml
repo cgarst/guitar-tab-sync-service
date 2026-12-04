@@ -10,7 +10,7 @@ name: Desktop release
 on:
   push:
     branches: [main]
-    paths: ["app/**", "desktop/**", "tests/**", ".github/workflows/alpha.yml"]
+    paths: ["app/**", "desktop/**", "tests/**", ".github/workflows/alpha.yml", "!**/*.md"]
   workflow_dispatch:
     inputs:
       channel:
