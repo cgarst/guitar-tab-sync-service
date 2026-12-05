@@ -1996,11 +1996,11 @@ def job_page():
     if v["status"] == "done" and v.get("purged"):
         parts.append('<p class="warn">The files were deleted to free space. Start the song again to get them.</p>')
     elif v["status"] == "done":
-        # Level 1 to 5. One filled button per screen: Open in when it is set, otherwise the best file.
+        # Level 1 to 5. The best file's button is filled, as is Open in when it is set.
         outputs = list(v["outputs"])
         if v.get("open_url"):
             parts.append(f'<div class="actions"><a class="btn" href="{esc(v["open_url"])}">{esc(OPEN_LABEL)}</a></div>')
-        primary = None if v.get("open_url") else next((o["level"] for o in reversed(outputs) if o["available"]), None)
+        primary = next((o["level"] for o in reversed(outputs) if o["available"]), None)
         rows = []
         for o in outputs:
             kind = KINDS[o["level"]]
