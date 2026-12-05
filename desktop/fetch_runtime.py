@@ -2,19 +2,21 @@
 """Assemble what the desktop app bundles, in src-tauri/runtime/: `python3 desktop/fetch_runtime.py`.
 
     python/    a standalone CPython with the downloader's requirements
-    upstream/  the pinned tab and audio downloader release
+    upstream/  the tab and audio downloader
     app/       this repository's app/
     bin/       ffmpeg, ffprobe, deno, and the stem separator (built from separator/ with cargo)
     licenses/  their notices
 
-Every download is pinned. Archives are checked against a SHA-256; the downloader is pinned to a commit. On macOS ffmpeg is
-built from source first (build_ffmpeg_macos.sh); on Windows an LGPL build is downloaded. The Mac app is for Apple Silicon
-only: there is no prebuilt ONNX Runtime for Intel Macs. The separation model is not bundled; the app downloads it.
+Downloads are pinned, and archives are checked against a SHA-256. The downloader is pinned to a commit, unless
+scripts/upstream.conf names a repository or branch to take the newest commit of. On macOS ffmpeg is built from source
+first (build_ffmpeg_macos.sh); on Windows an LGPL build is downloaded. The Mac app is for Apple Silicon only: there is no
+prebuilt ONNX Runtime for Intel Macs. The separation model is not bundled; the app downloads it.
 """
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -23,11 +25,13 @@ import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 RUNTIME = HERE / "src-tauri" / "runtime"
 CACHE = HERE / ".cache"
+UPSTREAM_CONF = ROOT / "scripts" / "upstream.conf"
 
 # What stems.exe and the libraries beside it import from the Visual C++ runtime.
 VC_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll")
@@ -73,6 +77,24 @@ def fetch_as(url, name, sha256=None):
             dest.unlink()
             sys.exit(f"checksum mismatch for {url}: {got}")
     return dest
+
+
+def upstream_source():
+    """The downloader to bundle, as (repository, commit, release name): the one in UPSTREAM_CONF, else the pinned release."""
+    text = UPSTREAM_CONF.read_text(encoding="utf-8-sig") if UPSTREAM_CONF.is_file() else ""
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+    if not lines:
+        return UPSTREAM_REPO, UPSTREAM_COMMIT, UPSTREAM_TAG
+    found = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?(?:/tree/(.+?))?/?", lines[0])
+    if len(lines) > 1 or not found:
+        sys.exit(f"{UPSTREAM_CONF} needs one address: https://github.com/OWNER/NAME or .../OWNER/NAME/tree/BRANCH")
+    repo, ref = found[1], found[2] or "HEAD"
+    # Resolved to a commit, because the cache goes by file name: an archive named for a branch would never be refreshed.
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits/{quote(ref, safe='')}",
+                                 headers={"User-Agent": "gpsync-build", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        commit = json.load(r)["sha"]
+    return repo, commit, f"{ref}@{commit[:12]}"
 
 
 def unpack(archive, into):
@@ -162,6 +184,8 @@ def main():
     triple, python_sha, deno_sha = TARGETS[key]
     windows = key[0] == "Windows"
     exe = ".exe" if windows else ""
+    repo, commit, tag = upstream_source()   # before anything is removed: a wrong address stops the build here
+    print(f"downloader: {repo} {tag}", flush=True)
     shutil.rmtree(RUNTIME, ignore_errors=True)
     bin_dir, licenses = RUNTIME / "bin", RUNTIME / "licenses"
     bin_dir.mkdir(parents=True)
@@ -176,11 +200,11 @@ def main():
         shutil.move(tmp / "py" / "python", RUNTIME / "python")
 
         # The tarball of a commit has a fixed content; the file name in the cache carries the commit.
-        archive = fetch(f"https://github.com/{UPSTREAM_REPO}/archive/{UPSTREAM_COMMIT}.tar.gz")
+        archive = fetch(f"https://github.com/{repo}/archive/{commit}.tar.gz")
         unpack(archive, tmp / "up")
         (top,) = (tmp / "up").iterdir()
         shutil.copytree(top, RUNTIME / "upstream", ignore=shutil.ignore_patterns(".github", "tests", "scripts"))
-        (RUNTIME / "upstream" / ".release").write_text(UPSTREAM_TAG)
+        (RUNTIME / "upstream" / ".release").write_text(tag)
         shutil.copy(top / "LICENSE", licenses / "guitar-pro-youtube-sync.txt")
 
         unpack(fetch(f"https://github.com/denoland/deno/releases/download/{DENO_VERSION}/deno-{triple}.zip", deno_sha),

@@ -2,3 +2,4 @@
 __pycache__/
 *.pyc
 separator/target/
+scripts/upstream.conf

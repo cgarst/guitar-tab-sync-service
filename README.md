@@ -204,6 +204,16 @@ To skip starting the app, add `--no-run`. To only build, add `--no-install`. On 
 tools, the script opens their installer; run the script again afterward. For signing and notarization settings, see
 [`desktop/build.py`](desktop/build.py).
 
+The desktop build bundles the release of the tab and audio downloader pinned in
+[`desktop/fetch_runtime.py`](desktop/fetch_runtime.py). To bundle the newest commit of another repository or branch
+instead, create `scripts/upstream.conf`, which Git ignores, with one address in it:
+
+```
+https://github.com/OWNER/NAME/tree/BRANCH
+```
+
+Leave off `/tree/BRANCH` for the default branch. Lines starting with `#` are comments.
+
 ### Build the Android app
 
 ```sh
