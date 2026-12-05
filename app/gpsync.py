@@ -86,7 +86,7 @@ def download_label(name):
     if ext == "MPAK" and "(custom stems)" in name:
         return "MPAK with Your Stems"
     if ext == "MPAK" and "(stems)" in name:
-        return "MPAK with Stems"
+        return "MPAK with AI Stems"
     if ext == "MPAK" and "(full band + backing)" in name:
         return "MPAK with Full Band + Backing"
     if ext == "MPAK" and "(full band)" in name:
@@ -511,7 +511,7 @@ LEVELS = (  # an `all` job's outputs, worst to best: (level, what it is, kind, f
     (2, "Guitar Pro file with the full band audio embedded", "GP", "_synced.gp"),
     (3, "Music Pack with the full band audio embedded", "MPAK with Full Band", "(full band).mpak"),
     (4, "Music Pack with the full band and backing as two recordings", "MPAK with Full Band + Backing", "(full band + backing).mpak"),
-    (5, "Music Pack with the six separated stems", "MPAK with Stems", "(stems).mpak"),
+    (5, "Music Pack with the six AI separated stems", "MPAK with AI Stems", "(stems).mpak"),
 )
 KINDS = {level: kind for level, _, kind, _ in LEVELS}
 

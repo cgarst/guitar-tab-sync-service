@@ -448,8 +448,8 @@ class GpsyncRunner(Base):
         self.assertIn("Stems are turned off", v["outputs"][4]["reason"])
         page = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}")
         self.assertRegex(page, r'<h3>Level 2<span class="kind">GP &middot; [\d.]+ KB</span></h3>')
-        self.assertNotIn('aria-label="Download MPAK with Stems"', page, "an output that was not made has no download button")
-        self.assertLess(page.index("MPAK with Full Band + Backing"), page.index("MPAK with Stems"), "listed in level order")
+        self.assertNotIn('aria-label="Download MPAK with AI Stems"', page, "an output that was not made has no download button")
+        self.assertLess(page.index("MPAK with Full Band + Backing"), page.index("MPAK with AI Stems"), "listed in level order")
         self.assertIn("Stems are turned off", page)
         self.assertIn('aria-label="Make Level 5"', page, "stems are on now, so they can be made")
         off = self.view(data, job_id, "job", QUERY_STRING=f"id={job_id}", STEMS_ENABLED="0")
@@ -522,9 +522,9 @@ class GpsyncRunner(Base):
         self.assertIn(">Download</button>", page)
         self.assertNotIn(">Full download<", page)
         self.assertRegex(page, r"MPAK with YouTube Only &middot; [\d.]+ (KB|MB|GB)<", "each file shows its size")
-        self.assertIn("MPAK with Stems", page, "the other outputs are listed too")
+        self.assertIn("MPAK with AI Stems", page, "the other outputs are listed too")
         self.assertNotIn("skipped in a Level 1 download", page, "the button says it")
-        self.assertNotIn('aria-label="Download MPAK with Stems"', page)
+        self.assertNotIn('aria-label="Download MPAK with AI Stems"', page)
         # A full request starts a job of its own; a lite one gets this job.
         env = {"UPSTREAM_PYTHON": sys.executable, "UPSTREAM_DIR": str(FAKE_UP)}
         with open(data / "sync.lock", "a+") as lock:
