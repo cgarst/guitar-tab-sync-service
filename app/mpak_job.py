@@ -339,7 +339,7 @@ def resume_stems(deadline):
         return
     step(4, "Packing the stems .mpak...")
     sync_bytes = mpak.json_bytes(mpak.build_sync(st["points"], st["video_id"], st["revision_id"], bars=mpak.played_bars(gp_path)))
-    out = Path(f"{st['base']} (stems).mpak")
+    out = Path(f"{st['base']} (AI stems).mpak")
     build_pack(out, title=st["title"], artist=st["artist"], gp_path=gp_path, mix_path=mix_path, stems=stems,
                video_id=st["video_id"], sync_bytes=sync_bytes)
     shutil.rmtree(work, ignore_errors=True)
@@ -753,7 +753,7 @@ def main():
         outputs.append(out)
 
     if stems:
-        pack(Path(f"{base} (stems).mpak"), stems, None)
+        pack(Path(f"{base} (AI stems).mpak"), stems, None)
     pack(Path(f"{base} (full band).mpak"), [], None)
     if backing_path:
         backing = (backing_path, backing_entry["videoId"],

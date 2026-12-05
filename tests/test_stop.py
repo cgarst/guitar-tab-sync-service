@@ -88,7 +88,7 @@ class Stop(unittest.TestCase):
         work.mkdir(parents=True)
         (work / ".stems-tmp").mkdir()
         for f in (d / "out" / "a_synced.gp", work / "a.gp", work / "a.mp3", work / "vocals.mp3", work / ".stems-tmp" / "mix.f32",
-                  d / "out" / "a (stems).mpak"):
+                  d / "out" / "a (AI stems).mpak"):
             f.write_bytes(b"x")
         (work / "resume.json").write_text(json.dumps({"gp": "a.gp", "mix": "a.mp3"}))
         (d / "job.json").write_text(json.dumps({"id": job_id, "song": "7", "status": "running", "created": "2026-01-01T00:00:00Z",

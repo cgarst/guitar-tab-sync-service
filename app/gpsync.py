@@ -65,6 +65,7 @@ STEPS = 4   # mpak_job.py prints [n/4]
 LITE_STEPS = 2   # and [n/2] for a lite download
 LITE_SKIPPED = "skipped in a Level 1 download"   # why a lite job lacks the other outputs
 FULL_BAND, CUSTOM = "(full band).mpak", "(custom stems).mpak"
+AI_STEMS = ("(AI stems).mpak", "(stems).mpak")   # the second: the name in jobs made before the rename
 UPLOAD_COMMAND = "api-stem-upload"   # the one command whose body is a file (server.py streams it)
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "1024") or 1024) << 20
 UPLOADS = "uploads"   # in a job's folder: audio files sent for its custom stems, each in a folder named by its id
@@ -86,7 +87,7 @@ def download_label(name):
         return "Level 1 MPAK"
     if ext == "MPAK" and "(custom stems)" in name:
         return "MPAK with Custom Stems"
-    if ext == "MPAK" and "(stems)" in name:
+    if ext == "MPAK" and name.endswith(AI_STEMS):
         return "MPAK with AI Stems"
     if ext == "MPAK" and "(full band + backing)" in name:
         return "MPAK with Full Band + Backing"
@@ -512,7 +513,7 @@ LEVELS = (  # an `all` job's outputs, worst to best: (level, what it is, kind, f
     (2, "Guitar Pro file with the full band audio embedded", "GP", "_synced.gp"),
     (3, "Music Pack with the full band audio embedded", "MPAK with Full Band", "(full band).mpak"),
     (4, "Music Pack with the full band and backing as two recordings", "MPAK with Full Band + Backing", "(full band + backing).mpak"),
-    (5, "Music Pack with the six AI separated stems", "MPAK with AI Stems", "(stems).mpak"),
+    (5, "Music Pack with the six AI separated stems", "MPAK with AI Stems", AI_STEMS),
 )
 KINDS = {level: kind for level, _, kind, _ in LEVELS}
 

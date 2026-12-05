@@ -10,7 +10,7 @@ One job makes each of these files that it can:
 
 | Level | File | Contents | Needs |
 |---|---|---|---|
-| 5 | `<name> (stems).mpak` | Tab and six stems (vocals, drums, bass, guitar, keys, other), which together are the full audio | The built-in [stem separator](#stems) |
+| 5 | `<name> (AI stems).mpak` | Tab and six stems (vocals, drums, bass, guitar, keys, other), which together are the full audio | The built-in [stem separator](#stems) |
 | 4 | `<name> (full band + backing).mpak` | Tab, full band audio, and backing track, each with its own sync points | A backing video for the song |
 | 3 | `<name> (full band).mpak` | Tab and full band audio | |
 | 2 | `<name>_synced.gp` | Guitar Pro file with embedded full band audio | |
