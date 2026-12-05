@@ -1997,11 +1997,12 @@ def job_page():
     if v["status"] == "done" and v.get("purged"):
         parts.append('<p class="warn">The files were deleted to free space. Start the song again to get them.</p>')
     elif v["status"] == "done":
-        # Level 1 to 5. The best file's button is filled, as is Open in when it is set.
+        # Level 1 to 6. The best file's button is filled (custom stems if there are any), as is Open in when it is set.
         outputs = list(v["outputs"])
         if v.get("open_url"):
             parts.append(f'<div class="actions"><a class="btn" href="{esc(v["open_url"])}">{esc(OPEN_LABEL)}</a></div>')
-        primary = next((o["level"] for o in reversed(outputs) if o["available"]), None)
+        custom = v.get("custom_stems")
+        primary = None if custom else next((o["level"] for o in reversed(outputs) if o["available"]), None)
         rows = []
         for o in outputs:
             kind = KINDS[o["level"]]
@@ -2022,15 +2023,15 @@ def job_page():
                     action = '<button type="button" class="btn alt" disabled>Not made</button>'
             rows.append(f'<div class="file level-{o["level"]}">{info}</div>{action}</div>')
         if v.get("custom_stems") or v["can_add_custom_stems"]:
-            custom = v.get("custom_stems")
             info = ('<div class="info"><h3>Level 6<span class="kind">MPAK with Custom Stems'
                     + (file_size(job["id"], custom["name"]) if custom else "")
                     + '</span></h3><p class="meta">Music Pack with stems you supply, from YouTube or files</p>'
                     + (f'<p class="meta">{esc(v["custom_stems_error"])}</p>' if v.get("custom_stems_error") else "") + "</div>")
-            actions = (f'<a class="btn alt" href="{esc(custom["file_url"])}" aria-label="Download MPAK with Custom Stems">Download</a>'
-                       if custom else "")
+            actions = ""
             if v["can_add_custom_stems"]:
-                actions += f'<a class="btn alt" href="/custom?id={esc(job["id"])}">{"Replace" if custom else "Add"}</a>'
+                actions = f'<a class="btn alt" href="/custom?id={esc(job["id"])}">{"Replace" if custom else "Add"}</a>'
+            if custom:
+                actions += f'<a class="btn" href="{esc(custom["file_url"])}" aria-label="Download MPAK with Custom Stems">Download</a>'
             rows.append(f'<div class="file custom">{info}<span class="row-end">{actions}</span></div>')
         parts.append('<h2>Files</h2><div class="files">' + "".join(rows) + "</div>")
     if v.get("stopped"):
