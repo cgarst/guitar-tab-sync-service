@@ -12,7 +12,7 @@ The two need not be the same mix, so the search compares onsets (where energy ri
 survive remixing and mastering, and not the waveforms.
 
 Copied from jammit-to-mpak (src/jammit_to_mpak/align.py), which is where fixes to the search belong. `vectorized`
-and `lag_of_part` are this repository's own. Needs NumPy, which only mpak_job.py's custom stems mode imports.
+and `part_delays` are this repository's own. Needs NumPy, which only mpak_job.py's custom stems mode imports.
 """
 from __future__ import annotations
 
@@ -503,23 +503,35 @@ def vectorized(a: Alignment, t: np.ndarray) -> np.ndarray:
     return np.interp(t, reference, source)
 
 
-_PART_WINDOW_S, _PART_REACH_S = 10, 0.2
+_PART_WINDOW_S, _PART_STEP_S, _PART_REACH_S = 10, 5, 0.2
 _PART_CLEAR = 6.0        # a correlation peak this many standard deviations high is clear
-_PART_NEAR_S = 0.005
-_PART_WINDOWS, _PART_AGREE = 8, 0.8
+_PART_RUN, _PART_RUN_S = 3, 0.012   # clear windows in a row, each this close to the one before, bear each other out
+_PART_WINDOWS, _PART_SHARE = 8, 0.5  # borne out: at least this many, and this share of the clear ones
+_PART_SAME_S = 0.008     # a delay that stays this close to its stretch's does not start a new one
+_PART_QUIET_S = 0.02
 
 
-def lag_of_part(reference: np.ndarray, part: np.ndarray, a: Alignment) -> tuple[float | None, int]:
-    """How much later one part of the source is heard in the reference than the alignment `a` of the whole source says,
-    in seconds, and the number of windows that showed it clearly. None when too few do, or they disagree: a part that
-    is quiet in the mix, or mostly low notes, cannot be placed on its own. Compares waveforms, so it is finer than the
-    search for `a`, and only works when the part really is in the reference."""
+_SOUND_RMS = 10 ** (-45 / 20)  # a hundredth of a second louder than this, of full scale, is not silence or nearly so
+_SOUND_BLOCK_S = 0.01
+
+
+def first_sound(audio: np.ndarray) -> float:
+    """Where `audio`, as `decode` returns it, stops being silent or nearly so, in seconds; its length if it never does."""
+    size = int(_SOUND_BLOCK_S * ANALYSIS_RATE)
+    blocks = audio[:len(audio) // size * size].astype(np.float64).reshape(-1, size)
+    loud = np.flatnonzero(np.sqrt(np.mean(blocks ** 2, axis=1)) > _SOUND_RMS)
+    return (loud[0] * size if len(loud) else len(audio)) / ANALYSIS_RATE
+
+
+def _part_windows(reference: np.ndarray, part: np.ndarray, a: Alignment) -> list[tuple[float, float]]:
+    """(time on the reference's timeline, how much later `part` is heard there than `a` says) of the clear windows."""
     source_times = vectorized(a, np.arange(len(reference)) / ANALYSIS_RATE)
     placed = np.interp(source_times, np.arange(len(part)) / ANALYSIS_RATE, part, left=0, right=0)
-    size, reach = _PART_WINDOW_S * ANALYSIS_RATE, int(_PART_REACH_S * ANALYSIS_RATE)
+    size, step = _PART_WINDOW_S * ANALYSIS_RATE, _PART_STEP_S * ANALYSIS_RATE
+    reach = int(_PART_REACH_S * ANALYSIS_RATE)
     n = 1 << int(np.ceil(np.log2(size + 2 * reach)))
-    lags = []
-    for t in range(reach, len(placed) - size - reach + 1, size):
+    found = []
+    for t in range(reach, len(placed) - size - reach + 1, step):
         piece = placed[t:t + size]
         if np.sqrt(np.mean(piece ** 2)) < 0.005:  # silence
             continue
@@ -528,11 +540,51 @@ def lag_of_part(reference: np.ndarray, part: np.ndarray, a: Alignment) -> tuple[
         c = np.fft.irfft(cross, n)[:2 * reach + 1]
         i = int(np.argmax(np.abs(c)))
         if abs(c[i]) > _PART_CLEAR * c.std():
-            lags.append((i - reach) / ANALYSIS_RATE)
-    if len(lags) < _PART_WINDOWS:
-        return None, len(lags)
-    lags = np.array(lags)
-    middle = float(np.median(lags))
-    if np.mean(np.abs(lags - middle) <= _PART_NEAR_S) < _PART_AGREE:
-        return None, len(lags)
-    return middle, len(lags)
+            found.append(((t + size / 2) / ANALYSIS_RATE, (i - reach) / ANALYSIS_RATE))
+    return found
+
+
+def _quietest(audio: np.ndarray, first: float, last: float) -> float:
+    """The middle of the quietest short piece of `audio` from `first` to `last` seconds."""
+    size = int(_PART_QUIET_S * ANALYSIS_RATE)
+    low = int(first * ANALYSIS_RATE)
+    piece = audio[low:int(last * ANALYSIS_RATE)].astype(np.float64)
+    if len(piece) <= size:
+        return (first + last) / 2
+    energy = np.concatenate([[0.0], np.cumsum(piece ** 2)])
+    loud = energy[size:] - energy[:-size]
+    quiet = np.flatnonzero(loud <= loud.min() + 1e-9)
+    return (low + quiet[len(quiet) // 2] + size / 2) / ANALYSIS_RATE   # the middle one, so as to be away from both ends
+
+
+def part_delays(reference: np.ndarray, part: np.ndarray, a: Alignment) -> tuple[list[tuple[float, float]] | None, int]:
+    """How much later one part of the source is heard in the reference than the alignment `a` of the whole source says:
+    (stretches, number of windows that showed the part clearly). Each stretch is (the source time it starts at, delay in
+    seconds); the first starts at 0, and each later one where the part is quietest between what was measured on either
+    side. None when too few windows bear each other out: a part that is quiet in the mix, or mostly low notes, cannot be
+    placed on its own. Compares waveforms, so it is finer than the search for `a`, and only works when the part really
+    is in the reference."""
+    found = _part_windows(reference, part, a)
+    runs: list[list[tuple[float, float]]] = []
+    for window in found:
+        if runs and abs(window[1] - runs[-1][-1][1]) <= _PART_RUN_S:
+            runs[-1].append(window)
+        else:
+            runs.append([window])
+    sure = [w for run in runs if len(run) >= _PART_RUN for w in run]
+    if len(sure) < max(_PART_WINDOWS, _PART_SHARE * len(found)):
+        return None, len(found)
+    stretches = [[sure[0]]]
+    for window in sure[1:]:
+        if abs(window[1] - np.median([lag for _, lag in stretches[-1]])) <= _PART_SAME_S:
+            stretches[-1].append(window)
+        else:
+            stretches.append([window])
+    out = []
+    for i, stretch in enumerate(stretches):
+        start = 0.0
+        if i:
+            first, last = vectorized(a, np.array([stretches[i - 1][-1][0], stretch[0][0]]))
+            start = _quietest(part, first, last)
+        out.append((float(start), float(np.median([lag for _, lag in stretch]))))
+    return out, len(found)

@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -389,6 +390,71 @@ def write_audio(src, dst, delay=0.0):
     ffmpeg(*read_args(src), *filters, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dst))
 
 
+def read_wav(path):
+    """(sample rate, channels, samples) of a 32-bit float WAV file as ffmpeg writes it."""
+    with open(path, "rb") as f:
+        f.seek(12)
+        rate = channels = None
+        while True:
+            name, size = struct.unpack("<4sI", f.read(8))
+            if name == b"data":
+                break
+            chunk = f.read(size + size % 2)
+            if name == b"fmt ":
+                channels, rate = struct.unpack_from("<HI", chunk, 2)
+        start = f.tell()
+    import numpy as np
+    count = (os.path.getsize(path) - start) // (4 * channels) * channels
+    return rate, channels, np.fromfile(path, "<f4", count, offset=start).reshape(-1, channels)
+
+
+def write_wav(path, rate, samples):
+    channels = samples.shape[1]
+    with open(path, "wb") as f:
+        f.write(struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + samples.nbytes, b"WAVE", b"fmt ", 16, 3, channels, rate,
+                            rate * channels * 4, channels * 4, 32, b"data", samples.nbytes))
+        samples.tofile(f)
+
+
+def spliced(samples, rate, stretches):
+    """`samples` with each of its `stretches`, [(from this time in it, delay in seconds)], that much later, crossfading
+    from one to the next. Silence fills what no sample moves to."""
+    import numpy as np
+    shifts = [round(delay * rate) for _, delay in stretches]
+    length = max(len(samples) + shifts[-1], 0)
+    # where each stretch starts in the result
+    edges = [0] + [min(max(round(start * rate) + (shifts[i - 1] + shifts[i]) // 2, 0), length)
+                   for i, (start, _) in enumerate(stretches) if i] + [length]
+    half = round(0.01 * rate)
+    out = np.zeros((length, samples.shape[1]), np.float32)
+    for i, shift in enumerate(shifts):
+        first = max(edges[i] - half, 0) if i else 0
+        last = min(edges[i + 1] + half, length) if i + 1 < len(shifts) else length
+        gain = np.ones(max(last - first, 0), np.float32)
+        for edge, rising in ((edges[i], True), (edges[i + 1], False)):
+            if (i if rising else i + 1 < len(shifts)):
+                ramp = np.clip((np.arange(first, last) - (edge - half)) / (2 * half), 0, 1).astype(np.float32)
+                gain *= ramp if rising else 1 - ramp
+        low, high = max(first, shift), min(last, len(samples) + shift)
+        if high > low:
+            out[low:high] += samples[low - shift:high - shift] * gain[low - first:high - first, None]
+    return out
+
+
+def write_stem(src, dst, pad, stretches):
+    """`src` as the AAC .m4a file `dst`, `pad` seconds later and with its `stretches` moved (see spliced)."""
+    if len(stretches) == 1:
+        return write_audio(src, dst, pad + stretches[0][1])
+    decoded, moved = dst.with_suffix(".decoded.wav"), dst.with_suffix(".moved.wav")
+    ffmpeg(*read_args(src), "-c:a", "pcm_f32le", str(decoded))
+    rate, _, samples = read_wav(decoded)
+    write_wav(moved, rate, spliced(samples, rate, [(start, pad + delay) for start, delay in stretches]))
+    del samples
+    decoded.unlink()
+    write_audio(moved, dst)
+    moved.unlink()
+
+
 def reference_from(pack, work):
     """What aligning needs from a full band pack: (manifest, score Path, mix audio Path, the mix's sync file as bytes)."""
     with zipfile.ZipFile(pack) as z:
@@ -448,8 +514,9 @@ def custom_sources(request, manifest):
 
 
 def align_stems(mix_path, paths, labels):
-    """Where the stems sit on the mix: (alignment of the stems together, [seconds each stem must be delayed to agree with
-    the mix beyond that]). They are aligned as their sum, since one instrument alone often cannot be."""
+    """Where the stems sit on the mix: (alignment of the stems together, [for each stem, the [(from this time in it,
+    seconds)] that it must be delayed by to agree with the mix beyond that], the time at which the first of the stems so
+    moved is heard). They are aligned as their sum, since one instrument alone often cannot be."""
     try:
         import numpy as np
         import align
@@ -472,24 +539,51 @@ def align_stems(mix_path, paths, labels):
           f"({found.windows} of {found.total} windows agree)", flush=True)
     for first, last in found.unfit:
         print(f"  WARNING: the stems do not fit the song from {first:.0f} s to {last:.0f} s.", flush=True)
-    moves = []
+    delays = []
     for label, part in zip(labels, parts):
-        lag, _ = align.lag_of_part(reference, part, found)
-        if lag is None:
-            print(f"  {label}: could not be checked on its own; kept with the others", flush=True)
-            moves.append(0.0)
-        elif abs(lag) <= 0.010:
+        stretches, clear = align.part_delays(reference, part, found)
+        if stretches is None:
+            why = f"too few of its {clear} clear measurements agree" if clear else "it is not heard clearly in the song"
+            print(f"  {label}: could not be checked on its own ({why}); kept with the others", flush=True)
+            delays.append([(0.0, 0.0)])
+            continue
+        lags = [lag for _, lag in stretches]
+        if max(map(abs, lags)) <= 0.010:
             print(f"  {label}: in place", flush=True)
-            moves.append(0.0)
+            delays.append([(0.0, 0.0)])
+            continue
+        if len(stretches) == 1:
+            print(f"  {label}: {off_by(lags[0])}; moved into place", flush=True)
         else:
-            print(f"  {label}: {abs(lag) * 1000:.0f} ms {'early' if lag > 0 else 'late'}; moved into place", flush=True)
-            moves.append(lag)
-    return found, moves
+            print(f"  {label}: out of step by an amount that changes along the song, from {off_by(min(lags))} to "
+                  f"{off_by(max(lags))}; moved into place in {len(stretches)} stretches", flush=True)
+        delays.append(stretches)
+    sound = min(align.first_sound(part) + stretches[0][1] for part, stretches in zip(parts, delays))
+    return found, delays, sound
+
+
+def off_by(lag):
+    """In words, a stem that has to be delayed by `lag` seconds."""
+    return f"{abs(lag) * 1000:.0f} ms {'early' if lag > 0 else 'late'}"
+
+
+SOUND_MARGIN = 0.05   # of the silence before the stems' first sound, which is never cut
+
+
+def start_shift(song_start, first_point, sound):
+    """Seconds to move all stems by: silence to add to their start, or (negative) to cut from it. `song_start` is where
+    the song's audio starts on the stems' timeline, `first_point` the first bar there, `sound` their first sound."""
+    if first_point < 0:   # no bar may fall before the stems begin
+        return round(-first_point, 3)
+    # what the stems have before the song's audio starts is cut, as far as it is silent and holds no bar
+    cut = min(song_start, sound - SOUND_MARGIN, first_point)
+    return -int(cut * 1000) / 1000 if cut >= 0.001 else 0.0
 
 
 def custom_job(request_path):
-    """`--custom-stems`: a pack with the supplied stems. The stems keep their own timeline: the source's bar times are moved
-    onto it, and only a stem that is out of step with the others is changed."""
+    """`--custom-stems`: a pack with the supplied stems. The stems keep their own timeline, less any silence they have
+    before the song's audio starts: the source's bar times are moved onto it, and only a stem that is out of step is
+    changed otherwise."""
     request = json.loads(Path(request_path).read_text(encoding="utf-8"))
     pack = Path(request["pack"])
     base = pack.name.removesuffix(" (full band).mpak")
@@ -540,18 +634,19 @@ def custom_job(request_path):
 
     step(3, "Aligning the stems...")
     with separation_turn():   # alignment too wants the memory and processor to itself
-        found, moves = align_stems(mix_path, [s["audio"] for s in stems], [s["label"] for s in stems])
+        found, delays, sound = align_stems(mix_path, [s["audio"] for s in stems], [s["label"] for s in stems])
     moved = [found.to_source(t) for t in points]
-    # No bar may fall before the stems begin: if the song starts before they do, all of them get that much silence first.
-    pad = round(max(0.0, -min(moved)), 3)
-    if pad:
+    pad = start_shift(found.to_source(0.0), min(moved), sound)
+    if pad > 0:
         print(f"  The song starts before the stems do; adding {pad:.3f} s of silence to their start", flush=True)
+    elif pad:
+        print(f"  Cutting {-pad:.3f} s of silence from the start of the stems", flush=True)
 
     step(4, "Packing the .mpak...")
     packed = []
-    for stem, move in zip(stems, moves):
+    for stem, stretches in zip(stems, delays):
         out = work / f"{stem['id']}.m4a"
-        write_audio(stem["audio"], out, pad + move)
+        write_stem(stem["audio"], out, pad, stretches)
         packed.append((stem["id"], stem["instrument"], stem["label"], out))
     sync_bytes = mpak.json_bytes({**{k: v for k, v in sync.items() if k != "videoId"}, "recording": packed[0][0],
                                   "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

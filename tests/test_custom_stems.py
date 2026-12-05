@@ -21,6 +21,7 @@ RATE, LENGTH = 22050, 100
 NAMES = ("drums", "bass", "guitar", "vocals")
 LEAD = 4.7        # the stems start this long before the song
 EARLY = 0.035     # the guitar's file runs this much ahead of the other stems
+CUT = 0.25        # of the silence before the first note, 0.3 s into the stems, all but a margin is cut
 POINTS = [round(1.0 + 2.0 * i, 3) for i in range(40)]
 
 
@@ -237,14 +238,43 @@ class EndToEnd(unittest.TestCase):
                          [("drums", "stem"), ("bass", "stem"), ("guitar", "stem"), ("vocals", "stem")])
         self.assertEqual(m["recordings"][0]["sync"], {"main": "sync/stems.json"})
         self.assertEqual([r.get("syncFrom") for r in m["recordings"][1:]], ["drums"] * 3)
-        self.assertLess(max(abs(p - t - LEAD) for p, t in zip(points, POINTS)), 0.015, job["log"])
+        self.assertLess(max(abs(p - t - LEAD + CUT) for p, t in zip(points, POINTS)), 0.015, job["log"])
         self.assertEqual({r["sources"][0]["mime"] for r in m["recordings"]}, {"audio/mp4"})
         for name in NAMES:
             got = self.stem_audio(pack, f"audio/stem-{name}.m4a")
-            self.assertLess(abs(self.lag(got, self.parts[name])), 0.008, f"{name}\n{job['log']}")
+            self.assertLess(abs(self.lag(got, from_(self.parts[name], CUT))), 0.008, f"{name}\n{job['log']}")
         self.assertIn("Guitar: 3", job["log"])   # it was early by about 35 ms, and was moved
         from test_mpak import MpakJob
         MpakJob.validate_against_spec(self, pack)
+
+    def test_a_stem_that_drifts_out_of_step_part_way_is_moved_in_stretches(self):
+        out = self.done_job("6-aaaaaa", LEAD)
+        guitar, half = self.parts["guitar"], len(self.parts["guitar"]) // 2
+        # The guitar runs 35 ms ahead of the others in the first half, and 85 ms ahead in the second.
+        uneven = np.concatenate([from_(guitar, EARLY)[:half], from_(guitar, 0.085)[half:]])
+        files = {**self.parts, "guitar": uneven}
+        job = self.add("6-aaaaaa", [self.upload("6-aaaaaa", f"{name}.flac", files[name]) for name in NAMES])
+        self.assertNotIn("custom_stems_error", job, job["log"])
+        self.assertIn("changes along the song", job["log"])
+        got = self.stem_audio(out / job["custom_stems"]["name"], "audio/stem-guitar.m4a")
+        for first, last in ((0, 40), (60, 95)):
+            piece = slice(first * RATE, last * RATE)
+            self.assertLess(abs(self.lag(got[piece], from_(guitar, CUT)[piece])), 0.008, f"{first} s\n{job['log']}")
+
+    def test_silence_before_the_song_is_cut(self):
+        out = self.done_job("7-aaaaaa", 1.0)   # the song's audio starts 1 s into the parts, and 4 s into the stems
+        files = {name: from_(self.parts[name], -3.0) for name in NAMES}
+        hum = 10 ** (-48 / 20) * 2 ** 0.5 * np.sin(2 * np.pi * 200 * np.arange(RATE * 3) / RATE)
+        files["vocals"][:len(hum)] += hum   # nearly silent, so it is cut like silence
+        job = self.add("7-aaaaaa", [self.upload("7-aaaaaa", f"{name}.flac", files[name]) for name in NAMES])
+        self.assertNotIn("custom_stems_error", job, job["log"])
+        self.assertIn("Cutting 3.2", job["log"])   # as far as the first note, 3.3 s in, less the margin
+        pack = out / job["custom_stems"]["name"]
+        with zipfile.ZipFile(pack) as z:
+            points = json.loads(z.read("sync/stems.json"))["points"]
+        self.assertLess(max(abs(p - (t + 4.0 - 3.25)) for p, t in zip(points, POINTS)), 0.015, job["log"])
+        got = self.stem_audio(pack, "audio/stem-drums.m4a")
+        self.assertLess(abs(self.lag(got, from_(self.parts["drums"], 0.25))), 0.008, job["log"])
 
     def test_stems_that_start_after_the_song_are_padded(self):
         out = self.done_job("2-aaaaaa", -3.0)   # three seconds of silence before the stems' start
@@ -273,7 +303,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([r["id"] for r in m["recordings"]], list(NAMES))
         got = self.stem_audio(pack, "audio/stem-drums.m4a")
         for piece, start in ((kick, 0), (snare, half)):
-            self.assertLess(abs(self.lag(got[start:], piece[start:])), 0.008, job["log"])
+            self.assertLess(abs(self.lag(got[start:], from_(piece, CUT)[start:])), 0.008, job["log"])
 
     def test_failures_leave_the_job_as_it_was(self):
         out = self.done_job("3-aaaaaa", LEAD)

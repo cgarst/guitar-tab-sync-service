@@ -78,7 +78,9 @@ choose audio files, or both, and select **Add stems**. The job makes `<name> (cu
   stem that is only called drums.
 - **All the stems must start together**, as the parts of one recording do. They are aligned to the song's full band
   audio as a whole, so their intro or speed may differ from it. A stem that is a few milliseconds out of step with the
-  others is moved into place, when it can be checked on its own.
+  song is moved into place, when it can be checked on its own. Where that amount changes along the song, each stretch
+  of the stem is moved by its own, with short crossfades between them.
+- **Extra silence** that all the stems have before the song's audio starts is cut. Anything audible there is kept.
 - **The pack** holds the tab and your stems, on their own timeline with the sync moved to match. The stems are AAC
   `.m4a` files at 192 kbit/s; an AAC `.m4a` that needs no change is copied as it is. It has no full mix and
   no YouTube video, so a part you supply no stem for is not heard.
