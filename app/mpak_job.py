@@ -352,14 +352,30 @@ def ffmpeg(*args):
         raise RuntimeError(f"ffmpeg failed: {run.stderr.strip()[-300:]}")
 
 
-def write_audio(src, dst, delay=0.0):
-    """`src` as the audio file `dst` (.mp3 or .flac), `delay` seconds later: silence is added to its start, or taken off it
-    when negative. A file that needs neither a change nor another format is copied. Only an ordinary audio or video
-    container is opened (custom_stems.DEMUXERS)."""
-    read = ["-format_whitelist", custom_stems.DEMUXERS, "-protocol_whitelist", "file", "-i", str(src), "-map", "0:a:0",
+def read_args(src):
+    """The ffmpeg arguments that read `src`'s first audio stream. Only an ordinary audio or video container is opened
+    (custom_stems.DEMUXERS)."""
+    return ["-format_whitelist", custom_stems.DEMUXERS, "-protocol_whitelist", "file", "-i", str(src), "-map", "0:a:0",
             "-map_metadata", "-1"]
-    if abs(delay) < 0.001 and src.suffix.lower() == dst.suffix:
-        ffmpeg(*read, "-t", "1", "-f", "null", "-")   # it is what its name says it is
+
+
+def check_audio(src):
+    """Raises RuntimeError unless `src` is audio that can be read."""
+    ffmpeg(*read_args(src), "-t", "1", "-f", "null", "-")
+
+
+def is_aac(src):
+    try:
+        ffmpeg(*read_args(src), "-t", "1", "-c:a", "copy", "-f", "adts", os.devnull)   # ADTS holds nothing but AAC
+    except RuntimeError:
+        return False
+    return True
+
+
+def write_audio(src, dst, delay=0.0):
+    """`src` as the AAC .m4a file `dst`, `delay` seconds later: silence is added to its start, or taken off it when
+    negative. An AAC .m4a that needs no change is copied."""
+    if abs(delay) < 0.001 and src.suffix.lower() == ".m4a" and is_aac(src):
         shutil.copyfile(src, dst)
         return
     filters = []
@@ -367,8 +383,7 @@ def write_audio(src, dst, delay=0.0):
         filters = ["-af", f"adelay={round(delay * 1000)}:all=1"]
     elif delay <= -0.001:
         filters = ["-af", f"atrim=start={-delay:.4f},asetpts=PTS-STARTPTS"]
-    codec = ["-c:a", "flac", "-frame_size", "4096"] if dst.suffix == ".flac" else ["-c:a", "libmp3lame", "-q:a", "0"]
-    ffmpeg(*read, *filters, *codec, str(dst))
+    ffmpeg(*read_args(src), *filters, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dst))
 
 
 def reference_from(pack, work):
@@ -488,10 +503,8 @@ def custom_job(request_path):
                 path = work / f"in-{stem['id']}.mp3"
                 download_audio(downloader, stem["video"], path)
             else:
-                given = Path(stem["path"])
-                ext = "flac" if given.suffix.lower().lstrip(".") in custom_stems.LOSSLESS_EXTS else "mp3"
-                path = work / f"in-{stem['id']}.{ext}"
-                write_audio(given, path)
+                path = Path(stem["path"])   # encoded once, after alignment
+                check_audio(path)
         except Exception as e:
             print(f"  {e}", flush=True)
             why = "it is not audio that can be read" if "path" in stem else "the download failed (see above)"
@@ -511,7 +524,7 @@ def custom_job(request_path):
     step(4, "Packing the .mpak...")
     packed = []
     for stem, move in zip(stems, moves):
-        out = work / f"{stem['id']}{stem['audio'].suffix}"
+        out = work / f"{stem['id']}.m4a"
         write_audio(stem["audio"], out, pad + move)
         packed.append((stem["id"], stem["instrument"], stem["label"], out))
     sync_bytes = mpak.json_bytes({**{k: v for k, v in sync.items() if k != "videoId"}, "recording": packed[0][0],

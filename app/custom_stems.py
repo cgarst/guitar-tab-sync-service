@@ -14,7 +14,6 @@ MAX_STEMS = 16
 # playlist format, for one, would make ffmpeg read other files.
 AUDIO_EXTS = ("mp3", "flac", "wav", "m4a", "mp4", "aac", "ogg", "opus", "webm", "aif", "aiff")
 DEMUXERS = "mp3,flac,wav,mov,aac,ogg,matroska,aiff"
-LOSSLESS_EXTS = ("flac", "wav", "aif", "aiff")
 
 # instrument (SPEC section 8) -> the words that name it
 WORDS = {

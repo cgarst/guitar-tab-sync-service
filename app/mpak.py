@@ -13,7 +13,7 @@ from pathlib import Path
 GENERATOR = {"name": "guitar-tab-sync-service"}
 # SPEC section 4, "Pack identity": the namespace of an id derived from the primary score.
 PACK_ID_NAMESPACE = uuid.UUID("03924935-9520-4f8c-91cd-ebd5f6cf57c5")
-MIME = {"mp3": "audio/mpeg", "flac": "audio/flac"}
+MIME = {"mp3": "audio/mpeg", "flac": "audio/flac", "m4a": "audio/mp4"}
 STEM_LABEL = {"vocals": "Vocals", "drums": "Drums", "bass": "Bass", "guitar": "Guitar",
               "piano": "Keys", "other": "Other"}
 STEM_INSTRUMENT = {"piano": "keys"}  # the spec's suggested name; the rest are the same

@@ -77,7 +77,8 @@ choose audio files, or both, and select **Add stems**. The job makes `<name> (cu
 - **All the stems must start together**, as the parts of one recording do. They are aligned to the song's full band
   audio as a whole, so their intro or speed may differ from it. A stem that is a few milliseconds out of step with the
   others is moved into place, when it can be checked on its own.
-- **The pack** holds the tab and your stems, on their own timeline with the sync moved to match. It has no full mix and
+- **The pack** holds the tab and your stems, on their own timeline with the sync moved to match. The stems are AAC
+  `.m4a` files at 192 kbit/s; an AAC `.m4a` that needs no change is copied as it is. It has no full mix and
   no YouTube video, so a part you supply no stem for is not heard.
 - Adding stems again replaces the pack. A different performance or edit of the song is refused.
 

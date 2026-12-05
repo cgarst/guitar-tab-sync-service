@@ -201,7 +201,7 @@ class EndToEnd(unittest.TestCase):
         lines = ["drums: https://youtu.be/dkeQqy_1Jks",
                  self.upload("1-aaaaaa", "Song Bass.flac", self.parts["bass"]),
                  self.upload("1-aaaaaa", "Song Guitar.mp3", from_(self.parts["guitar"], EARLY)),
-                 self.upload("1-aaaaaa", "Song Vocals.wav", self.parts["vocals"])]
+                 self.upload("1-aaaaaa", "Song Vocals.m4a", self.parts["vocals"])]
         job = self.add("1-aaaaaa", lines)
         self.assertNotIn("custom_stems_error", job, job["log"])
         pack = out / "Fake Artist - Song (custom stems).mpak"
@@ -214,8 +214,8 @@ class EndToEnd(unittest.TestCase):
             m = json.loads(z.read("manifest.json"))
             points = json.loads(z.read("sync/stems.json"))["points"]
             self.assertEqual(sorted(z.namelist()),
-                             sorted(["manifest.json", "sync/stems.json", m["scores"][0]["path"], "audio/stem-drums.mp3",
-                                     "audio/stem-bass.flac", "audio/stem-guitar.mp3", "audio/stem-vocals.flac"]),
+                             sorted(["manifest.json", "sync/stems.json", m["scores"][0]["path"],
+                                     *(f"audio/stem-{n}.m4a" for n in NAMES)]),
                              "no full mix")
         self.assertEqual(list(m["entries"]), ["sync/stems.json"])
         self.assertNotIn("youtube", json.dumps(m["recordings"]))
@@ -224,8 +224,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(m["recordings"][0]["sync"], {"main": "sync/stems.json"})
         self.assertEqual([r.get("syncFrom") for r in m["recordings"][1:]], ["drums"] * 3)
         self.assertLess(max(abs(p - t - LEAD) for p, t in zip(points, POINTS)), 0.015, job["log"])
-        for name, ext in zip(NAMES, ("mp3", "flac", "mp3", "flac")):
-            got = self.stem_audio(pack, f"audio/stem-{name}.{ext}")
+        self.assertEqual({r["sources"][0]["mime"] for r in m["recordings"]}, {"audio/mp4"})
+        for name in NAMES:
+            got = self.stem_audio(pack, f"audio/stem-{name}.m4a")
             self.assertLess(abs(self.lag(got, self.parts[name])), 0.008, f"{name}\n{job['log']}")
         self.assertIn("Guitar: 3", job["log"])   # it was early by about 35 ms, and was moved
         from test_mpak import MpakJob
@@ -240,7 +241,7 @@ class EndToEnd(unittest.TestCase):
         # The first bar, 1 s into the song, is 2 s before the stems: they get 2 s of silence, and it falls at 0.
         self.assertAlmostEqual(points[0], 0.0, delta=0.015)
         self.assertLess(max(abs(p - (t - 1.0)) for p, t in zip(points, POINTS)), 0.015, job["log"])
-        got = self.stem_audio(out / job["custom_stems"]["name"], "audio/stem-drums.mp3")
+        got = self.stem_audio(out / job["custom_stems"]["name"], "audio/stem-drums.m4a")
         self.assertAlmostEqual(self.lag(got, self.parts["drums"]), 2.0, delta=0.008)
 
     def test_failures_leave_the_job_as_it_was(self):
