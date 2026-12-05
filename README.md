@@ -68,7 +68,7 @@ If the GPU fails, the CPU separates the song instead. To always use the CPU, set
 ## Use your own stems
 
 If you have a song's parts as separate YouTube videos or audio files, you can pack those in place of separated stems.
-On a finished job with a full band pack, select **Add** next to **Your stems**. Enter one YouTube address on each line,
+On a finished job with a full band pack, select **Add** next to **Level 6**. Enter one YouTube address on each line,
 choose audio files, or both, and select **Add stems**. The job makes `<name> (custom stems).mpak`.
 
 - **Instruments** come from each video's title or file's name ("Drums Only", `Bass.flac`). To set one for a video, start

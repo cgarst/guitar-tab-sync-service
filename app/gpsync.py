@@ -84,7 +84,7 @@ def download_label(name):
     if ext == "MPAK" and "(lite)" in name:
         return "Level 1 MPAK"
     if ext == "MPAK" and "(custom stems)" in name:
-        return "MPAK with Your Stems"
+        return "MPAK with Custom Stems"
     if ext == "MPAK" and "(stems)" in name:
         return "MPAK with AI Stems"
     if ext == "MPAK" and "(full band + backing)" in name:
@@ -2022,11 +2022,11 @@ def job_page():
             rows.append(f'<div class="file level-{o["level"]}">{info}</div>{action}</div>')
         if v.get("custom_stems") or v["can_add_custom_stems"]:
             custom = v.get("custom_stems")
-            info = ('<div class="info"><h3>Your stems<span class="kind">MPAK'
+            info = ('<div class="info"><h3>Level 6<span class="kind">MPAK with Custom Stems'
                     + (file_size(job["id"], custom["name"]) if custom else "")
                     + '</span></h3><p class="meta">Music Pack with stems you supply, from YouTube or files</p>'
                     + (f'<p class="meta">{esc(v["custom_stems_error"])}</p>' if v.get("custom_stems_error") else "") + "</div>")
-            actions = (f'<a class="btn alt" href="{esc(custom["file_url"])}" aria-label="Download your stems">Download</a>'
+            actions = (f'<a class="btn alt" href="{esc(custom["file_url"])}" aria-label="Download MPAK with Custom Stems">Download</a>'
                        if custom else "")
             if v["can_add_custom_stems"]:
                 actions += f'<a class="btn alt" href="/custom?id={esc(job["id"])}">{"Replace" if custom else "Add"}</a>'
@@ -2093,7 +2093,7 @@ next(0)})})()</script>"""
 def custom_form(job, text="", error=None, status=200):
     v = view(job)
     body = (f'<p class="back"><a href="/job?id={esc(job["id"])}">&larr; Back to the song</a></p>'
-            f'<h1>Your stems</h1><p class="sub">{esc(v["name"] or "Song " + job["song"])}</p>'
+            f'<h1>Custom stems</h1><p class="sub">{esc(v["name"] or "Song " + job["song"])}</p>'
             + (f'<p class="err">{esc(error)}</p>' if error else "")
             + f'<form class="stack" id="custom" method="post" action="/custom"><input type="hidden" name="id" value="{esc(job["id"])}">'
             '<label for="stems">YouTube addresses, one on each line</label>'
@@ -2104,14 +2104,14 @@ def custom_form(job, text="", error=None, status=200):
             'start the line with it, as in <code>guitar: https://youtu.be/&hellip;</code>. For a file, rename it. All the '
             'stems must start together, as the parts of one recording do.</p>'
             '<button>Add stems</button><p class="meta" id="say" role="status"></p></form>' + CUSTOM_JS)
-    page("Your stems", body, status=status)
+    page("Custom stems", body, status=status)
 
 
 def custom_page():
     job = read_job(param("id"))
     err = no_custom(job)
     if err:
-        return page("Your stems", f'<p class="back"><a href="/">&larr; All jobs</a></p><p class="err">{esc(err)}</p>',
+        return page("Custom stems", f'<p class="back"><a href="/">&larr; All jobs</a></p><p class="err">{esc(err)}</p>',
                     status=404 if err == "No such job" else 409)
     custom_form(job)
 
