@@ -71,9 +71,11 @@ If you have a song's parts as separate YouTube videos or audio files, you can pa
 On a finished job with a full band pack, select **Add** next to **Level 6**. Enter one YouTube address on each line,
 choose audio files, or both, and select **Add stems**. The job makes `<name> (custom stems).mpak`.
 
-- **Instruments** come from each video's title or file's name ("Drums Only", `Bass.flac`). To set one for a video, start
-  its line with it: `guitar: https://youtu.be/...`. If an instrument can't be told, nothing is downloaded and the job
-  says which one.
+- **Instruments** come from each video's title or file's name ("Drums Only", `Bass.flac`). The page lists the files you
+  choose, and you can set or change the instrument of each. To set one for a video, start its line with it:
+  `guitar: https://youtu.be/...`. If an instrument can't be told, nothing is downloaded and the job says which one.
+- **Drum kit pieces** (kick, snare, toms, cymbals, hi-hat, overheads) are mixed into one drum stem, together with any
+  stem that is only called drums.
 - **All the stems must start together**, as the parts of one recording do. They are aligned to the song's full band
   audio as a whole, so their intro or speed may differ from it. A stem that is a few milliseconds out of step with the
   others is moved into place, when it can be checked on its own.

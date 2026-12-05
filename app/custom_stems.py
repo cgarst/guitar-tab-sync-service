@@ -15,9 +15,11 @@ MAX_STEMS = 16
 AUDIO_EXTS = ("mp3", "flac", "wav", "m4a", "mp4", "aac", "ogg", "opus", "webm", "aif", "aiff")
 DEMUXERS = "mp3,flac,wav,mov,aac,ogg,matroska,aiff"
 
+# Words that name one piece of a drum kit. Stems of these are mixed into one drum stem (combined).
+PIECES = r"kick|snare|toms|(?:floor|rack) ?toms?|cymbals?|hi ?hats?|overheads?"
 # instrument (SPEC section 8) -> the words that name it
 WORDS = {
-    "drums": r"drums?|percussion",
+    "drums": r"drums?|percussion|" + PIECES,
     "bass": r"bass",
     "guitar": r"guitars?|gtr",
     "vocals": r"vocals?|voice|vox",
@@ -81,10 +83,14 @@ def parse_request(text):
     return found
 
 
+def names(text, pattern):
+    """Whether `text` has one of `pattern`'s words."""
+    return re.search(rf"(?<![a-z])(?:{pattern})(?![a-z])", re.sub(r"[_.\-]+", " ", text.lower())) is not None
+
+
 def instrument_in(text):
     """The one instrument that `text` names, or None when it names none or several."""
-    words = re.sub(r"[_.\-]+", " ", text.lower())
-    hits = [name for name, pattern in WORDS.items() if re.search(rf"(?<![a-z])(?:{pattern})(?![a-z])", words)]
+    hits = [name for name, pattern in WORDS.items() if names(text, pattern)]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -95,17 +101,42 @@ def video_title(video_id):
         return str(json.load(r)["title"])
 
 
+def without(text, song_words):
+    """`text` with the artist and song title taken out, since they may name an instrument."""
+    for words in song_words:
+        if words:
+            text = re.sub(re.escape(words), " ", text, flags=re.IGNORECASE)
+    return text
+
+
 def identify(given, found_in, song_words=()):
     """(instrument, label or None) for a stem. `given` is the name on its line; `found_in` is the video's title or the file's
     name, from which `song_words` (the artist and song title) are removed first, since they may name an instrument.
     An instrument of None means it cannot be told."""
     if given:
         return instrument_in(given) or "other", given[:1].upper() + given[1:]
-    text = found_in
-    for words in song_words:
-        if words:
-            text = re.sub(re.escape(words), " ", text, flags=re.IGNORECASE)
-    return instrument_in(text), None
+    return instrument_in(without(found_in, song_words)), None
+
+
+def is_piece(given, found_in, song_words=()):
+    """Whether a stem is named as one piece of a drum kit."""
+    return names(given or without(found_in, song_words), PIECES)
+
+
+def combined(stems):
+    """The stems to pack, as lists of those that are mixed into each. When some are pieces of a drum kit ("piece" true),
+    they and any drum stem without a name of its own become one, labelled by no one of them. Others stay alone."""
+    kit = [s for s in stems if s["instrument"] == "drums"
+           and (s["piece"] or (s["label"] or "Drums").lower() == "drums")]
+    if len(kit) < 2 or not any(s["piece"] for s in kit):
+        return [[s] for s in stems]
+    out = []
+    for stem in stems:
+        if stem is kit[0]:
+            out.append(kit)
+        elif not any(stem is k for k in kit):
+            out.append([stem])
+    return out
 
 
 def named(stems):

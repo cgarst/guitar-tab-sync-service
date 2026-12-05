@@ -59,6 +59,20 @@ class Request(unittest.TestCase):
         self.assertEqual(custom_stems.named([("guitar", None), ("guitar", None), ("other", "Mix")]),
                          [("guitar", "guitar", "Guitar"), ("guitar-2", "guitar", "Guitar 2"), ("mix-2", "other", "Mix")])
 
+    def test_drum_pieces_are_combined(self):
+        def stem(name):
+            instrument, label = custom_stems.identify(None, name)
+            return {"name": name, "instrument": instrument, "label": label, "piece": custom_stems.is_piece(None, name)}
+
+        def groups(*files):
+            return [[s["name"] for s in g] for g in custom_stems.combined([stem(f) for f in files])]
+
+        self.assertEqual(groups("Bass", "Cymbals", "Kick", "Snare", "Toms", "Drums", "Vocals"),
+                         [["Bass"], ["Cymbals", "Kick", "Snare", "Toms", "Drums"], ["Vocals"]])
+        self.assertEqual(groups("Drums", "Percussion"), [["Drums"], ["Percussion"]])
+        self.assertEqual(groups("Kick", "Bass"), [["Kick"], ["Bass"]])
+        self.assertFalse(custom_stems.is_piece(None, "Snare Song drums", ("Snare Song",)))
+
 
 def ffmpeg_makes_mp3():
     try:
@@ -243,6 +257,23 @@ class EndToEnd(unittest.TestCase):
         self.assertLess(max(abs(p - (t - 1.0)) for p, t in zip(points, POINTS)), 0.015, job["log"])
         got = self.stem_audio(out / job["custom_stems"]["name"], "audio/stem-drums.m4a")
         self.assertAlmostEqual(self.lag(got, self.parts["drums"]), 2.0, delta=0.008)
+
+    def test_drum_pieces_become_one_stem(self):
+        out = self.done_job("5-aaaaaa", LEAD)
+        half = len(self.parts["drums"]) // 2
+        kick, snare = self.parts["drums"].copy(), self.parts["drums"].copy()
+        kick[half:], snare[:half] = 0, 0
+        lines = [self.upload("5-aaaaaa", "Kick.flac", kick), self.upload("5-aaaaaa", "Snare.flac", snare),
+                 *(self.upload("5-aaaaaa", f"{name}.flac", self.parts[name]) for name in NAMES[1:])]
+        job = self.add("5-aaaaaa", lines)
+        self.assertNotIn("custom_stems_error", job, job["log"])
+        pack = out / job["custom_stems"]["name"]
+        with zipfile.ZipFile(pack) as z:
+            m = json.loads(z.read("manifest.json"))
+        self.assertEqual([r["id"] for r in m["recordings"]], list(NAMES))
+        got = self.stem_audio(pack, "audio/stem-drums.m4a")
+        for piece, start in ((kick, 0), (snare, half)):
+            self.assertLess(abs(self.lag(got[start:], piece[start:])), 0.008, job["log"])
 
     def test_failures_leave_the_job_as_it_was(self):
         out = self.done_job("3-aaaaaa", LEAD)

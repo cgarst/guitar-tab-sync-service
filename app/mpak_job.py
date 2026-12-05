@@ -352,11 +352,14 @@ def ffmpeg(*args):
         raise RuntimeError(f"ffmpeg failed: {run.stderr.strip()[-300:]}")
 
 
+def input_args(src):
+    """The ffmpeg arguments that open `src`. Only an ordinary audio or video container is opened (custom_stems.DEMUXERS)."""
+    return ["-format_whitelist", custom_stems.DEMUXERS, "-protocol_whitelist", "file", "-i", str(src)]
+
+
 def read_args(src):
-    """The ffmpeg arguments that read `src`'s first audio stream. Only an ordinary audio or video container is opened
-    (custom_stems.DEMUXERS)."""
-    return ["-format_whitelist", custom_stems.DEMUXERS, "-protocol_whitelist", "file", "-i", str(src), "-map", "0:a:0",
-            "-map_metadata", "-1"]
+    """The ffmpeg arguments that read `src`'s first audio stream."""
+    return [*input_args(src), "-map", "0:a:0", "-map_metadata", "-1"]
 
 
 def check_audio(src):
@@ -403,8 +406,16 @@ def reference_from(pack, work):
     return manifest, paths[0], paths[1], sync
 
 
+def mix_audio(sources, dst):
+    """The sum of `sources`, which start together, as the float WAV file `dst`: nothing is turned down or clipped."""
+    inputs = [arg for src in sources for arg in input_args(src)]
+    graph = "".join(f"[{i}:a:0]" for i in range(len(sources))) + f"amix=inputs={len(sources)}:duration=longest:normalize=0"
+    ffmpeg(*inputs, "-filter_complex", graph, "-map_metadata", "-1", "-c:a", "pcm_f32le", str(dst))
+
+
 def custom_sources(request, manifest):
-    """Each stem of the request, with its instrument and label told before anything is downloaded."""
+    """The stems to pack, each with its instrument and label told before anything is downloaded, and "parts": the stems of
+    the request that make it up (several for a drum kit supplied in pieces)."""
     song = manifest.get("song", {})
     found, unknown = [], []
     for stem in request["stems"]:
@@ -418,17 +429,22 @@ def custom_sources(request, manifest):
         else:
             what = stem["name"]
             name = Path(what).stem
-        instrument, label = custom_stems.identify(stem["given"], name, (song.get("title"), song.get("artist")))
+        words = (song.get("title"), song.get("artist"))
+        instrument, label = custom_stems.identify(stem["given"], name, words)
         if instrument is None:
             unknown.append(f"{what} ({name})" if "video" in stem and name else what)
-        found.append({**stem, "what": what, "instrument": instrument, "label": label})
+        found.append({**stem, "what": what, "instrument": instrument, "label": label,
+                      "piece": custom_stems.is_piece(stem["given"], name, words)})
     if unknown:
         sys.exit("ERROR: Could not tell the instrument of: " + "; ".join(unknown)
                  + ". Start its line with the instrument, for example \"guitar: <address>\", or rename the file.")
-    for stem, (stem_id, _, label) in zip(found, custom_stems.named([(s["instrument"], s["label"]) for s in found])):
+    groups = custom_stems.combined(found)
+    stems = [{"instrument": g[0]["instrument"], "label": g[0]["label"] if len(g) == 1 else None, "parts": g} for g in groups]
+    for stem, (stem_id, _, label) in zip(stems, custom_stems.named([(s["instrument"], s["label"]) for s in stems])):
         stem.update(id=stem_id, label=label)
-        print(f"  {label}: {stem['what']}", flush=True)
-    return found
+        mixed = " (mixed into one)" if len(stem["parts"]) > 1 else ""
+        print(f"  {label}: {', '.join(p['what'] for p in stem['parts'])}{mixed}", flush=True)
+    return stems
 
 
 def align_stems(mix_path, paths, labels):
@@ -495,21 +511,31 @@ def custom_job(request_path):
 
     step(2, "Getting the stems...")
     stems = custom_sources(request, manifest)
-    if any("video" in s for s in stems):
+    if any("video" in p for s in stems for p in s["parts"]):
         import sync as downloader
     for stem in stems:
-        try:
-            if "video" in stem:
-                path = work / f"in-{stem['id']}.mp3"
-                download_audio(downloader, stem["video"], path)
-            else:
-                path = Path(stem["path"])   # encoded once, after alignment
-                check_audio(path)
-        except Exception as e:
-            print(f"  {e}", flush=True)
-            why = "it is not audio that can be read" if "path" in stem else "the download failed (see above)"
-            sys.exit(f"ERROR: Could not get the {stem['label']} stem: {why}.")
-        stem["audio"] = path
+        paths = []
+        for n, part in enumerate(stem["parts"]):
+            try:
+                if "video" in part:
+                    path = work / f"in-{stem['id']}-{n}.mp3"
+                    download_audio(downloader, part["video"], path)
+                else:
+                    path = Path(part["path"])   # encoded once, after alignment
+                    check_audio(path)
+            except Exception as e:
+                print(f"  {e}", flush=True)
+                why = "it is not audio that can be read" if "path" in part else "the download failed (see above)"
+                sys.exit(f"ERROR: Could not get the {stem['label']} stem: {why}.")
+            paths.append(path)
+        stem["audio"] = paths[0]
+        if len(paths) > 1:
+            stem["audio"] = work / f"mix-{stem['id']}.wav"
+            try:
+                mix_audio(paths, stem["audio"])
+            except RuntimeError as e:
+                print(f"  {e}", flush=True)
+                sys.exit(f"ERROR: Could not mix the {stem['label']} stem.")
     release_lock()
 
     step(3, "Aligning the stems...")

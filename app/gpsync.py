@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 import urllib.error
 import urllib.request
+import zipfile
 from urllib.parse import quote, unquote, urlparse
 
 import custom_stems
@@ -2075,34 +2076,70 @@ setTimeout(poll,3000)})();</script>"""
     page(v["name"] or f"Song {v['song']}", body)
 
 
-# Sends the chosen files one at a time, adds the ids they get to the list, then submits the form.
+# Lists the chosen files, each with the instrument its name tells, for the person to set or change. On submit it sends the
+# files one at a time, adds the ids they get to the list (with the instrument, when it was set by hand), then submits the
+# form. How a name tells an instrument is as in custom_stems.identify.
 CUSTOM_JS = r"""<script>(function(){var f=document.getElementById('custom'),files=document.getElementById('files'),
-list=f.elements.stems,say=document.getElementById('say'),go=f.querySelector('button');
-f.addEventListener('submit',function(e){e.preventDefault();var chosen=[].slice.call(files.files),sent=[];go.disabled=true;
+list=f.elements.stems,say=document.getElementById('say'),go=f.querySelector('button'),picks=document.getElementById('picks'),
+rules=JSON.parse(f.dataset.rules);
+function names(text,pattern){return new RegExp('(?<![a-z])(?:'+pattern+')(?![a-z])').test(text.toLowerCase().replace(/[_.\-]+/g,' '))}
+function stemName(file){return file.name.replace(/\.[^.]*$/,'')}
+function guess(file){var text=stemName(file);rules.song.forEach(function(w){
+text=text.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi'),' ')});
+var hits=Object.keys(rules.words).filter(function(k){return names(text,rules.words[k])});return hits.length===1?hits[0]:''}
+function show(){picks.textContent='';[].forEach.call(files.files,function(file){
+var row=document.createElement('div'),info=document.createElement('div'),h=document.createElement('h3'),s=document.createElement('select');
+row.className='file';info.className='info';h.className='meta';h.textContent=file.name;info.appendChild(h);
+s.setAttribute('aria-label','Instrument of '+file.name);s.add(new Option('Choose instrument\u2026',''));
+Object.keys(rules.labels).forEach(function(k){s.add(new Option(rules.labels[k],k))});s.value=s.dataset.guess=guess(file);
+row.appendChild(info);row.appendChild(s);picks.appendChild(row)});picks.hidden=!files.files.length;say.textContent=''}
+files.addEventListener('change',show);show();
+function line(upload,file,s){if(s.value===s.dataset.guess)return upload;var name=stemName(file).trim();
+var keep=s.value==='other'&&name&&name.length<=40&&!/[:=\/]/.test(name)&&!/^(https?|upload)/i.test(name)&&
+!Object.keys(rules.words).some(function(k){return names(name,rules.words[k])});
+return (keep?name:s.value)+': '+upload}
+f.addEventListener('submit',function(e){e.preventDefault();var chosen=[].slice.call(files.files),sent=[],
+set=[].slice.call(picks.querySelectorAll('select'));
 function fail(m){say.textContent=m;go.disabled=false}
+for(var j=0;j<set.length;j++)if(!set[j].value){set[j].focus();return fail('Choose an instrument for '+chosen[j].name+'.')}
+go.disabled=true;
 function next(i){if(i===chosen.length){var typed=list.value.trim();if(!typed&&!sent.length)return fail('Give at least one address or file.');
 list.value=(typed?typed+'\n':'')+sent.join('\n');files.value='';f.submit();return}
 var file=chosen[i];say.textContent='Sending '+file.name+' ('+(i+1)+' of '+chosen.length+')\u2026';
 fetch('api/job/stem-upload?id='+encodeURIComponent(f.elements.id.value)+'&name='+encodeURIComponent(file.name),
 {method:'POST',body:file,credentials:'same-origin',headers:{'Content-Type':'application/octet-stream'}})
-.then(function(r){return r.json()}).then(function(r){if(!r.upload)return fail(file.name+': '+r.error);sent.push(r.upload);next(i+1)})
+.then(function(r){return r.json()}).then(function(r){if(!r.upload)return fail(file.name+': '+r.error);sent.push(line(r.upload,file,set[i]));next(i+1)})
 .catch(function(){fail(file.name+' could not be sent.')})}
 next(0)})})()</script>"""
 
 
+def song_words(job):
+    """The artist and song title as the job's full band pack has them."""
+    try:
+        with zipfile.ZipFile(full_band_pack(job)) as z:
+            song = json.loads(z.read("manifest.json"))["song"]
+        return [w for w in (song.get("title"), song.get("artist")) if w]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile):
+        return []
+
+
 def custom_form(job, text="", error=None, status=200):
     v = view(job)
+    rules = {"words": custom_stems.WORDS, "labels": custom_stems.LABELS, "song": song_words(job)}
     body = (f'<p class="back"><a href="/job?id={esc(job["id"])}">&larr; Back to the song</a></p>'
             f'<h1>Custom stems</h1><p class="sub">{esc(v["name"] or "Song " + job["song"])}</p>'
             + (f'<p class="err">{esc(error)}</p>' if error else "")
-            + f'<form class="stack" id="custom" method="post" action="/custom"><input type="hidden" name="id" value="{esc(job["id"])}">'
+            + f'<form class="stack" id="custom" method="post" action="/custom" data-rules="{esc(json.dumps(rules))}">'
+            f'<input type="hidden" name="id" value="{esc(job["id"])}">'
             '<label for="stems">YouTube addresses, one on each line</label>'
             f'<textarea id="stems" name="stems" rows="7" placeholder="https://www.youtube.com/watch?v=&hellip;">{esc(text)}</textarea>'
             '<label for="files">Audio files</label>'
             f'<input type="file" id="files" multiple accept="{",".join("." + e for e in custom_stems.AUDIO_EXTS)}">'
+            '<div class="files" id="picks" hidden></div>'
             '<p class="meta">The instrument comes from each video&rsquo;s title or file&rsquo;s name. To set it for a video, '
-            'start the line with it, as in <code>guitar: https://youtu.be/&hellip;</code>. For a file, rename it. All the '
-            'stems must start together, as the parts of one recording do.</p>'
+            'start the line with it, as in <code>guitar: https://youtu.be/&hellip;</code>. For a file, choose it above. '
+            'Kick, snare, tom and cymbal stems are mixed into one drum stem. All the stems must start together, as the '
+            'parts of one recording do.</p>'
             '<button>Add stems</button><p class="meta" id="say" role="status"></p></form>' + CUSTOM_JS)
     page("Custom stems", body, status=status)
 
