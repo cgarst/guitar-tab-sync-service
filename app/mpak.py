@@ -7,6 +7,7 @@ import json
 import time
 import uuid
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 GENERATOR = {"name": "guitar-tab-sync-service"}
@@ -32,10 +33,66 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def build_sync(points, video_id, revision_id, recording="mix"):
-    """Sync file for a recording: the source's bare bar times in seconds (SPEC section 9.1, "Bar times")."""
+def played_bars(score_path):
+    """How many bars a .gp score plays, repeats and alternate endings expanded (SPEC section 9.1, "Played bars"). None when
+    that cannot be told: the file cannot be read, or it has jumps. The walk is the downloader's (sync.py, playback_order)."""
+    try:
+        with zipfile.ZipFile(score_path) as z:
+            bars = ET.fromstring(z.read("Content/score.gpif")).findall("MasterBars/MasterBar")
+    except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError):
+        return None
+    if not bars or any(bar.find("Directions/Jump") is not None for bar in bars):
+        return None
+    starts, unclosed, implicit = set(), 0, 0   # a repeat that closes without opening starts after the one before it
+    for index, bar in enumerate(bars):
+        repeat = bar.find("Repeat")
+        if repeat is None:
+            continue
+        if repeat.get("start") == "true":
+            starts.add(index)
+            unclosed += 1
+        if repeat.get("end") == "true":
+            if unclosed:
+                unclosed -= 1
+            else:
+                starts.add(implicit)
+            implicit = index + 1
+    played = index = steps = 0
+    stack, endings, completed = [], set(), 1   # `stack`: (opening bar, pass number) of each repeat being played
+    while index < len(bars):
+        steps += 1
+        if steps > max(100000, 128 * len(bars)):
+            return None
+        repeat = bars[index].find("Repeat")
+        if index in starts:
+            if not stack or stack[-1][0] != index:
+                stack.append((index, 1))
+            endings = set()
+        text = bars[index].findtext("AlternateEndings")
+        if text:
+            endings = set(text.split())
+        elif not stack:
+            endings = set()
+        if not endings or str(stack[-1][1] if stack else completed) in endings:
+            played += 1
+        if repeat is not None and repeat.get("end") == "true" and stack:
+            start, current = stack.pop()
+            endings = set()
+            if current < int(repeat.get("count") or 2):
+                stack.append((start, current + 1))
+                index = start
+                continue
+            completed = current
+        index += 1
+    return played or None
+
+
+def build_sync(points, video_id, revision_id, recording="mix", bars=None):
+    """Sync file for a recording: the source's bare bar times in seconds (SPEC section 9.1, "Bar times"). `bars` is the number
+    of bars the score plays, when known: the source can list times past the last of them, and a reader ignores a whole list
+    that is longer than the score."""
     doc = {"version": 1, "recording": recording, "score": "main", "anchorType": "bar",
-           "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "points": list(points)}
+           "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "points": list(points)[:bars]}
     if revision_id is not None:
         doc["revisionId"] = revision_id
     if video_id:

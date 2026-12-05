@@ -173,7 +173,7 @@ def video_label(feature, item):
     return f"{name} ({names})" if names else name
 
 
-def lite_videos(categories, meta, mix_video_id, revision_id):
+def lite_videos(categories, meta, mix_video_id, revision_id, bars=None):
     """Every video besides the mix's as a recording of a lite pack (mpak.build_manifest's `videos`). `categories` maps a feature
     (backing, solo, ...) to its entries with `videoId` and `points`. The backing video the full packs use comes first."""
     first = choose_backing(categories.get("backing", []), meta)
@@ -195,13 +195,14 @@ def lite_videos(categories, meta, mix_video_id, revision_id):
                 label = f"{label} {labels[label]}"
             videos.append({"id": rec_id, "role": "alternate" if feature == "alternative" else feature, "label": label,
                            "video_id": item["videoId"],
-                           "sync": mpak.json_bytes(mpak.build_sync(item["points"], item["videoId"], revision_id, rec_id))})
+                           "sync": mpak.json_bytes(mpak.build_sync(item["points"], item["videoId"], revision_id, rec_id, bars))})
     return videos
 
 
 def build_lite_pack(out, *, title, artist, gp_path, video_id, points, revision_id, categories, meta):
-    sync_bytes = mpak.json_bytes(mpak.build_sync(points, video_id, revision_id))
-    videos = lite_videos(categories, meta, video_id, revision_id)
+    bars = mpak.played_bars(gp_path)
+    sync_bytes = mpak.json_bytes(mpak.build_sync(points, video_id, revision_id, bars=bars))
+    videos = lite_videos(categories, meta, video_id, revision_id, bars)
     manifest = mpak.build_manifest(title=title, artist=artist, score_path=gp_path, mix_path=None, stems=[], video_id=video_id,
                                    sync_bytes=sync_bytes, origin=score_origin(), videos=videos)
     mpak.write_mpak(out, manifest, sync_bytes, gp_path, None, [], videos=videos)
@@ -255,15 +256,12 @@ def lite_job(song_id):
 
 
 def check_points(gp_path, points):
-    """Warn when the bar times cannot match the tab (the reader would then ignore them)."""
-    try:
-        with zipfile.ZipFile(gp_path) as z:
-            gpif = z.read("Content/score.gpif").decode("utf-8", "replace")
-    except (OSError, KeyError, zipfile.BadZipFile):
-        return
-    bars = len(re.findall(r"<MasterBar>", gpif))
-    if "<Repeat" not in gpif and len(points) > bars:
-        print(f"  WARNING: {len(points)} bar times but the tab has {bars} bars; a reader will ignore the sync data.")
+    """The number of bars the tab plays, or None. Says so when the source lists more bar times than that; the packs leave
+    the extra ones off."""
+    bars = mpak.played_bars(gp_path)
+    if bars and len(points) > bars:
+        print(f"  The source lists {len(points)} bar times and the tab plays {bars} bars; the last {len(points) - bars} are left out.")
+    return bars
 
 
 @contextlib.contextmanager
@@ -339,7 +337,7 @@ def resume_stems(deadline):
         print(f"WARNING: stems skipped: {e}", flush=True)
         return
     step(4, "Packing the stems .mpak...")
-    sync_bytes = mpak.json_bytes(mpak.build_sync(st["points"], st["video_id"], st["revision_id"]))
+    sync_bytes = mpak.json_bytes(mpak.build_sync(st["points"], st["video_id"], st["revision_id"], bars=mpak.played_bars(gp_path)))
     out = Path(f"{st['base']} (stems).mpak")
     build_pack(out, title=st["title"], artist=st["artist"], gp_path=gp_path, mix_path=mix_path, stems=stems,
                video_id=st["video_id"], sync_bytes=sync_bytes)
@@ -474,6 +472,7 @@ def custom_job(request_path):
         points = sync["points"]
         if not points or not all(isinstance(p, (int, float)) for p in points):
             raise ValueError("its sync is not a list of bar times")
+        points = points[:check_points(score_path, points)]   # a full band pack made before this could list too many
     except (OSError, ValueError, KeyError, StopIteration, zipfile.BadZipFile) as e:
         sys.exit(f"ERROR: The full band pack could not be read: {e}")
     song = manifest.get("song", {})
@@ -570,7 +569,7 @@ def main():
     print(f"  Song: {artist} - {title}\n  Latest revision: {revision_id}")
     if not points:
         sys.exit("ERROR: The source has no sync points for this song.")
-    check_points(gp_path, points)
+    bars = check_points(gp_path, points)
     # First: it needs only the tab and sync points, so a failed audio download does not cost it.
     lite_out = Path(f"{base} (lite).mpak")
     try:
@@ -611,7 +610,7 @@ def main():
         step(3, "Separating stems... skipped")
 
     step(4, "Packing the .mpak files and the Guitar Pro file...")
-    sync_bytes = mpak.json_bytes(mpak.build_sync(points, video_id, revision_id))
+    sync_bytes = mpak.json_bytes(mpak.build_sync(points, video_id, revision_id, bars=bars))
     outputs = []
 
     def pack(out, stems_in, backing):
@@ -624,7 +623,7 @@ def main():
     pack(Path(f"{base} (full band).mpak"), [], None)
     if backing_path:
         backing = (backing_path, backing_entry["videoId"],
-                   mpak.json_bytes(mpak.build_sync(backing_entry["points"], backing_entry["videoId"], revision_id, "backing")),
+                   mpak.json_bytes(mpak.build_sync(backing_entry["points"], backing_entry["videoId"], revision_id, "backing", bars)),
                    backing_label(backing_entry))
         pack(Path(f"{base} (full band + backing).mpak"), [], backing)
     gp_out = Path(f"{base}_synced.gp")

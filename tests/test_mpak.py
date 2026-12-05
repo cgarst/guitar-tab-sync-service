@@ -11,6 +11,7 @@ APP = ROOT / "app"
 FAKE_UP = ROOT / "tests" / "fake_upstream_raw"
 FAKE_STEMS = ROOT / "tests" / "fake_stems.py"
 sys.path.insert(0, str(APP))
+import mpak  # noqa: E402
 import platform_compat  # noqa: E402
 SPEC_REPO = "https://github.com/cgarst/MusicPackSpec.git"
 SPEC = Path(tempfile.gettempdir()) / "MusicPackSpec-reference"
@@ -47,6 +48,31 @@ class Base(unittest.TestCase):
         p = subprocess.run([sys.executable, str(APP / "mpak_job.py"), "--song", song], cwd=out,
                            capture_output=True, text=True, env=self.env(**extra), timeout=60)
         return p, out
+
+
+class PlayedBars(unittest.TestCase):
+    def score(self, *bars):
+        path = Path(tempfile.mkdtemp()) / "t.gp"
+        self.addCleanup(shutil.rmtree, path.parent)
+        xml = "".join(f"<MasterBar>{b}</MasterBar>" for b in bars)
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Content/score.gpif", f"<GPIF><MasterBars>{xml}</MasterBars></GPIF>")
+        return path
+
+    def test_repeats_and_endings_are_expanded(self):
+        opens = '<Repeat start="true" end="false" count="0"/>'
+        closes = '<Repeat start="false" end="true" count="{}"/>'
+        self.assertEqual(mpak.played_bars(self.score("", "")), 2)
+        self.assertEqual(mpak.played_bars(self.score(opens, closes.format(4), "")), 9)
+        self.assertEqual(mpak.played_bars(self.score(opens, "<AlternateEndings>1</AlternateEndings>" + closes.format(2),
+                                                     "<AlternateEndings>2</AlternateEndings>", "")), 5)
+        self.assertIsNone(mpak.played_bars(self.score("<Directions><Jump>DaCapo</Jump></Directions>")))
+
+    def test_bar_times_past_the_last_bar_are_left_off(self):
+        bars = mpak.played_bars(self.score("", ""))
+        self.assertEqual(mpak.build_sync([0.0, 1.0, 2.0, 3.0], None, 1, bars=bars)["points"], [0.0, 1.0])
+        self.assertEqual(mpak.build_sync([0.0], None, 1, bars=bars)["points"], [0.0])
+        self.assertEqual(mpak.build_sync([0.0, 1.0, 2.0], None, 1)["points"], [0.0, 1.0, 2.0])
 
 
 class MpakJob(Base):
