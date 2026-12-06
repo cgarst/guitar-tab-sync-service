@@ -8,7 +8,7 @@ services:
     environment:
       GPYTSYNC_REPO: ${GPYTSYNC_REPO:-teaqu/guitar-pro-youtube-sync}
       GPYTSYNC_BRANCH: ${GPYTSYNC_BRANCH:-}
-      GPYTSYNC_VERSION: ${GPYTSYNC_VERSION:-v1.2.2}
+      GPYTSYNC_VERSION: ${GPYTSYNC_VERSION:-v1.2.3}
 
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${GPSYNC_PORT:-8080}}
 

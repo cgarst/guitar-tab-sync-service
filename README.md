@@ -106,7 +106,7 @@ choose audio files, or both, and select **Add stems**. The job makes `<name> (cu
    # GPSYNC_PORT=8080
 
    # Pinned version of the tab and audio downloader. Set it to latest to follow new releases.
-   # GPYTSYNC_VERSION=v1.2.2   (used only when GPYTSYNC_BRANCH is empty)
+   # GPYTSYNC_VERSION=v1.2.3   (used only when GPYTSYNC_BRANCH is empty)
 
    # Use another tab and audio downloader repo, and/or track one of its branches instead of a release (overrides GPYTSYNC_VERSION;
    # each start installs the branch's newest commit).
