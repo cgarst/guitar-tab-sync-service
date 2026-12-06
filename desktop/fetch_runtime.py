@@ -39,8 +39,8 @@ VC_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_atomic_wait.dll", "vcr
 # to Android's (android/app/build.gradle.kts).
 NUMPY = "numpy==1.26.4"
 UPSTREAM_REPO = "teaqu/guitar-pro-youtube-sync"
-UPSTREAM_TAG = "v1.2.2"
-UPSTREAM_COMMIT = "7fadb6854e55f1531da090790f683b5f4ddece30"
+UPSTREAM_TAG = "v1.2.3"
+UPSTREAM_COMMIT = "fa6a05ae9e90c0ee44ace5b8e45c8190db742761"
 
 PYTHON_RELEASE = "20261201"
 PYTHON_VERSION = "3.12.16"
