@@ -12,6 +12,7 @@ sys.path.insert(0, str(APP))
 sys.path.insert(0, str(ROOT / "tests"))
 import custom_stems  # noqa: E402
 import mpak  # noqa: E402
+import mpak_job  # noqa: E402
 try:
     import numpy as np
 except ImportError:
@@ -109,6 +110,14 @@ def from_(audio, seconds):
     """`audio` from `seconds` on; silence before it when negative."""
     n = int(round(seconds * RATE))
     return audio[n:] if n >= 0 else np.concatenate([np.zeros(-n), audio])
+
+
+class StartShift(unittest.TestCase):
+    def test_no_bar_is_left_before_the_stems_begin(self):
+        for first in (-0.0003, -0.001, -0.0014, -0.002, -4.7):
+            pad = mpak_job.start_shift(first, first, 0.0)
+            self.assertGreaterEqual(round(first + pad, 4), 0, first)
+            self.assertLess(first + pad, 0.001, first)
 
 
 @unittest.skipUnless(np is not None and ffmpeg_makes_mp3(), "needs NumPy and ffmpeg with libmp3lame")
