@@ -15,6 +15,7 @@ _PLAYS = 0.25       # a stem plays in a third of the song if it has this much of
 _AGREE_DB = 4.0     # the most the thirds may typically differ from the whole song for a level to be trusted
 _ABSENT_DB = 24.0   # a stem this far below the typical one is not in the mix; also the most that one is turned down
 _SMALL_DB = 1.0     # stems that are all this close to the balance are left as they are
+_FAINT = 0.01       # a point of a stem with less than this of its band's median energy is as good as silent
 _MISS_DB = 3.0      # typically further than this from the mix, the stems do not make it up: levels would be wrong
 
 
@@ -50,7 +51,10 @@ def levels(reference, parts, to_source):
     there = np.array([round(to_source(t) * ANALYSIS_RATE - _FRAME / 2) for t in middles], dtype=int)
     mix = _energies(reference, starts)
     stems = np.stack([_energies(part, there) for part in parts], axis=-1)
-    heard = mix > max(np.percentile(mix, 10), 1e-9)
+    # Where the stems have next to nothing, no level of theirs can account for what the mix has there, and trying to
+    # would raise them all far above it.
+    total = stems.sum(axis=-1)
+    heard = (mix > max(np.percentile(mix, 10), 1e-9)) & (total > _FAINT * np.median(total, axis=0))
 
     def fit(frames):
         return 10 * np.log10(_fit(stems[frames][heard[frames]], mix[frames][heard[frames]]) + 1e-20)
