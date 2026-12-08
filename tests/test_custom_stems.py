@@ -143,6 +143,16 @@ class Balance(unittest.TestCase):
         for got, want in zip(self.balance.changes(found), (0, -6, -10)):
             self.assertAlmostEqual(got, want, delta=1.0)
 
+    def test_sound_that_goes_on_after_the_stems_end_does_not_count(self):
+        mix, rate = self.mix(0, -6, -10), len(self.parts[0]) // 90
+        stems = [part.copy() for part in self.parts]
+        for part in stems:
+            part[-5 * rate:] *= 0.001   # all but silent, while the song's own audio rings on
+        found = self.balance.levels(mix, stems, lambda t: t)
+        self.assertIsNotNone(found)
+        for got, want in zip(self.balance.changes(found), (0, -6, -10)):
+            self.assertAlmostEqual(got, want, delta=1.0)
+
     def test_stems_that_do_not_add_up_to_the_song_are_left_alone(self):
         self.assertIsNone(self.balance.levels(self.mix(0, 0, 0), self.parts[:2], lambda t: t))
 
