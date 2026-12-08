@@ -379,18 +379,20 @@ def is_aac(src):
     return True
 
 
-def write_audio(src, dst, delay=0.0):
-    """`src` as the AAC .m4a file `dst`, `delay` seconds later: silence is added to its start, or taken off it when
-    negative. An AAC .m4a that needs no change is copied."""
-    if abs(delay) < 0.001 and src.suffix.lower() == ".m4a" and is_aac(src):
+def write_audio(src, dst, delay=0.0, gain=0.0):
+    """`src` as the AAC .m4a file `dst`, `delay` seconds later and `gain` dB louder: silence is added to its start, or
+    taken off it when `delay` is negative. An AAC .m4a that needs no change is copied."""
+    if abs(delay) < 0.001 and not gain and src.suffix.lower() == ".m4a" and is_aac(src):
         shutil.copyfile(src, dst)
         return
     filters = []
     if delay >= 0.001:
-        filters = ["-af", f"adelay={round(delay * 1000)}:all=1"]
+        filters = [f"adelay={round(delay * 1000)}:all=1"]
     elif delay <= -0.001:
-        filters = ["-af", f"atrim=start={-delay:.4f},asetpts=PTS-STARTPTS"]
-    ffmpeg(*read_args(src), *filters, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dst))
+        filters = [f"atrim=start={-delay:.4f},asetpts=PTS-STARTPTS"]
+    if gain:
+        filters.append(f"volume={gain:.1f}dB")
+    ffmpeg(*read_args(src), *(["-af", ",".join(filters)] if filters else []), "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dst))
 
 
 def read_wav(path):
@@ -444,17 +446,18 @@ def spliced(samples, rate, stretches):
     return out
 
 
-def write_stem(src, dst, pad, stretches):
-    """`src` as the AAC .m4a file `dst`, `pad` seconds later and with its `stretches` moved (see spliced)."""
+def write_stem(src, dst, pad, stretches, gain=0.0):
+    """`src` as the AAC .m4a file `dst`, `pad` seconds later, with its `stretches` moved (see spliced) and `gain` dB
+    louder."""
     if len(stretches) == 1:
-        return write_audio(src, dst, pad + stretches[0][1])
+        return write_audio(src, dst, pad + stretches[0][1], gain)
     decoded, moved = dst.with_suffix(".decoded.wav"), dst.with_suffix(".moved.wav")
     ffmpeg(*read_args(src), "-c:a", "pcm_f32le", str(decoded))
     rate, _, samples = read_wav(decoded)
     write_wav(moved, rate, spliced(samples, rate, [(start, pad + delay) for start, delay in stretches]))
     del samples
     decoded.unlink()
-    write_audio(moved, dst)
+    write_audio(moved, dst, gain=gain)
     moved.unlink()
 
 
@@ -516,13 +519,15 @@ def custom_sources(request, manifest):
     return stems
 
 
-def align_stems(mix_path, paths, labels):
+def align_stems(mix_path, paths, labels, match_volumes=True):
     """Where the stems sit on the mix: (alignment of the stems together, [for each stem, the [(from this time in it,
     seconds)] that it must be delayed by to agree with the mix beyond that], the time at which the first of the stems so
-    moved is heard). They are aligned as their sum, since one instrument alone often cannot be."""
+    moved is heard, [the dB to change each by to balance them as the mix does]). They are aligned as their sum, since one
+    instrument alone often cannot be. Without `match_volumes` no volume is changed."""
     try:
         import numpy as np
         import align
+        import balance
     except ImportError as e:
         sys.exit(f"ERROR: Aligning stems needs NumPy, which is not installed ({e}).")
     reference = align.decode(mix_path)
@@ -562,7 +567,32 @@ def align_stems(mix_path, paths, labels):
                   f"{off_by(max(lags))}; moved into place in {len(stretches)} stretches", flush=True)
         delays.append(stretches)
     sound = min(align.first_sound(part) + stretches[0][1] for part, stretches in zip(parts, delays))
-    return found, delays, sound
+    if match_volumes:
+        gains = match_levels(balance, reference, parts, found, labels)
+    else:
+        gains = [0.0] * len(parts)
+        print("  Stem volumes: unchanged, as asked", flush=True)
+    return found, delays, sound, gains
+
+
+def match_levels(balance, reference, parts, found, labels):
+    """The dB to change each stem by to balance them as the song's mix does, saying what was found."""
+    levels = balance.levels(reference, parts, found.to_source)
+    if levels is None:
+        print("  Stem volumes: unchanged, as the stems do not add up to the song (is an instrument missing?)", flush=True)
+        return [0.0] * len(parts)
+    gains = balance.changes(levels)
+    if not any(gains):
+        why = "they already match it" if sum(level is not None for level in levels) > 1 else "too few could be measured"
+        print(f"  Stem volumes: unchanged, as {why}", flush=True)
+        return gains
+    print("  Stem volumes, to match the song: " + ", ".join(f"{label} {gain:+.1f} dB" for label, gain in zip(labels, gains)),
+          flush=True)
+    for label, level, gain in zip(labels, levels, gains):
+        if level is None:
+            print(f"  WARNING: the volume of {label} in the song could not be told; it is changed by {gain:+.1f} dB, "
+                  "as is typical of the others.", flush=True)
+    return gains
 
 
 def off_by(lag):
@@ -585,8 +615,8 @@ def start_shift(song_start, first_point, sound):
 
 def custom_job(request_path):
     """`--custom-stems`: a pack with the supplied stems. The stems keep their own timeline, less any silence they have
-    before the song's audio starts: the source's bar times are moved onto it, and only a stem that is out of step is
-    changed otherwise."""
+    before the song's audio starts: the source's bar times are moved onto it. Otherwise only a stem that is out of step
+    is changed, and their volumes, which are balanced as in the song."""
     request = json.loads(Path(request_path).read_text(encoding="utf-8"))
     pack = Path(request["pack"])
     base = pack.name.removesuffix(" (full band).mpak")
@@ -637,7 +667,8 @@ def custom_job(request_path):
 
     step(3, "Aligning the stems...")
     with separation_turn():   # alignment too wants the memory and processor to itself
-        found, delays, sound = align_stems(mix_path, [s["audio"] for s in stems], [s["label"] for s in stems])
+        found, delays, sound, gains = align_stems(mix_path, [s["audio"] for s in stems], [s["label"] for s in stems],
+                                                  request.get("match_volumes", True))
     moved = [found.to_source(t) for t in points]
     pad = start_shift(found.to_source(0.0), min(moved), sound)
     if pad > 0:
@@ -647,9 +678,9 @@ def custom_job(request_path):
 
     step(4, "Packing the .mpak...")
     packed = []
-    for stem, stretches in zip(stems, delays):
+    for stem, stretches, gain in zip(stems, delays, gains):
         out = work / f"{stem['id']}.m4a"
-        write_stem(stem["audio"], out, pad, stretches)
+        write_stem(stem["audio"], out, pad, stretches, gain)
         packed.append((stem["id"], stem["instrument"], stem["label"], out))
     sync_bytes = mpak.json_bytes({**{k: v for k, v in sync.items() if k != "videoId"}, "recording": packed[0][0],
                                   "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
