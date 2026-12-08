@@ -118,6 +118,10 @@ choose audio files, or both, and select **Add stems**. The job makes `<name> (cu
    # separation model are reached directly. Treat the value as a secret.
    # YOUTUBE_PROXY_URL=
 
+   # The highest level to offer, 1 to 6 (see "What you get"; 6 is your own stems). Levels above it are not made, shown, or
+   # served. For example, 3 stops at the full band Music Pack.
+   # MAX_LEVEL=6
+
    # Set to 0 to make no stems.
    # STEMS_ENABLED=1
 

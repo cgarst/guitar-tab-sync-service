@@ -43,11 +43,13 @@ sys.path.insert(0, str(APP))
 sys.path.append(str(UPSTREAM))
 
 import custom_stems  # noqa: E402
+import levels  # noqa: E402
 import mpak  # noqa: E402
 import on_android  # noqa: E402
 import platform_compat  # noqa: E402
 import sources  # noqa: E402
 import stems as separator  # noqa: E402
+from levels import MAX_LEVEL  # noqa: E402
 
 STEPS = 4
 LITE_STEPS = 2
@@ -676,11 +678,11 @@ def main():
     if not args.song:
         ap.error("--song is required")
     song_id = int(args.song)
-    if args.lite:
+    if args.lite or MAX_LEVEL == levels.LITE:
         return lite_job(song_id)
 
     # Stems are made whenever the separator is there; without it (or when it fails) that output is skipped.
-    want_stems = not args.no_stems
+    want_stems = not args.no_stems and MAX_LEVEL >= levels.AI
     if want_stems:
         try:
             check_separator()
@@ -711,10 +713,13 @@ def main():
                         revision_id=revision_id, categories=data.get("categories", {}), meta=data)
     except Exception as e:
         print(f"  WARNING: could not make the Level 1 pack: {e}", flush=True)
-    backing_entry = choose_backing(data.get("categories", {}).get("backing", []), data)
+    offer_backing = MAX_LEVEL >= levels.BACKING
+    backing_entry = choose_backing(data.get("categories", {}).get("backing", []), data) if offer_backing else None
 
     want_band = True
-    if backing_entry:
+    if not offer_backing:
+        want_band = False
+    elif backing_entry:
         print(f"  Backing video: https://youtu.be/{backing_entry['videoId']}, points={len(backing_entry['points'])}")
     else:
         print("  WARNING: no backing video with sync points, so there is no full band/backing pack.")
@@ -730,7 +735,7 @@ def main():
             print(f"  WARNING: backing audio download failed ({e}), so there is no full band/backing pack.")
             backing_path = None
     else:
-        step(2, "Downloading the backing video... skipped")
+        step(2, "Downloading the backing video... skipped" if offer_backing else "No more downloads")
     release_lock()
 
     stems = []
@@ -741,9 +746,9 @@ def main():
         except Exception as e:
             print(f"  WARNING: stems skipped: {e}", flush=True)
     else:
-        step(3, "Separating stems... skipped")
+        step(3, "Separating stems... skipped" if MAX_LEVEL >= levels.AI else "No more processing")
 
-    step(4, "Packing the .mpak files and the Guitar Pro file...")
+    step(4, "Packing the .mpak files and the Guitar Pro file..." if MAX_LEVEL >= levels.BAND else "Saving the files...")
     sync_bytes = mpak.json_bytes(mpak.build_sync(points, video_id, revision_id, bars=bars))
     outputs = []
 
@@ -754,7 +759,8 @@ def main():
 
     if stems:
         pack(Path(f"{base} (AI stems).mpak"), stems, None)
-    pack(Path(f"{base} (full band).mpak"), [], None)
+    if MAX_LEVEL >= levels.BAND:
+        pack(Path(f"{base} (full band).mpak"), [], None)
     if backing_path:
         backing = (backing_path, backing_entry["videoId"],
                    mpak.json_bytes(mpak.build_sync(backing_entry["points"], backing_entry["videoId"], revision_id, "backing", bars)),
@@ -769,7 +775,7 @@ def main():
     made = bool(outputs)   # a lite pack alone is not what a full job was asked for
     if made and lite_out.is_file():
         outputs.append(lite_out)
-    if separator.available() and not stems:
+    if MAX_LEVEL >= levels.AI and separator.available() and not stems:
         # The stems are missing but the separator is there: keep what a retry needs.
         save_resume(work, gp=gp_path.name, mix=mix_path.name, base=base, artist=artist, title=title,
                     revision_id=revision_id, points=points, video_id=video_id)

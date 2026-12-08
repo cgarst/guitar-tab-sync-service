@@ -36,10 +36,12 @@ import zipfile
 from urllib.parse import quote, unquote, urlparse
 
 import custom_stems
+import levels
 import on_android
 import platform_compat
 import sources
 import stems
+from levels import MAX_LEVEL
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 JOBS = DATA / "jobs"
@@ -341,6 +343,7 @@ def create_job(song, force=False, matched=None, name=None, lite=False, no_stems=
     it has none made by the current code (`created` is then true: work was started).
     A job told to skip stems never serves a request that wants them.
     Serialized, so two requests for the same song at once start one job."""
+    lite = lite or MAX_LEVEL == levels.LITE
     with _create_lock:
         return _create_job(song, force, matched, name, lite, no_stems)
 
@@ -356,6 +359,8 @@ def _create_job(song, force, matched, name=None, lite=False, no_stems=False):
                 if j.get("lite"):
                     if not lite:
                         continue
+                elif j.get("max_level", levels.AI) < min(MAX_LEVEL, levels.AI) and not lite:
+                    continue   # made under a lower limit, so it lacks outputs that are offered now
                 elif j.get("no_stems") and not (lite or no_stems):
                     continue
                 elif lite and not (j["status"] == "done" and any(n.endswith("(lite).mpak") for n in j.get("files") or [])):
@@ -376,6 +381,8 @@ def _create_job(song, force, matched, name=None, lite=False, no_stems=False):
         job["lite"] = True
     elif no_stems:
         job["no_stems"] = True
+    if MAX_LEVEL < levels.AI and not lite:
+        job["max_level"] = MAX_LEVEL
     if name:
         job["name"] = name  # a retry keeps the failed job's "artist - title" until the new log has its own
     if matched:
@@ -519,10 +526,32 @@ KINDS = {level: kind for level, _, kind, _ in LEVELS}
 
 
 # What a caller may ask for with `output`: value -> (level, name). "best" is the default: the highest level the job made.
-OUTPUTS = {"stems": (5, "Music Pack with stems"), "backing": (4, "Music Pack with full band and backing"),
-           "band": (3, "Music Pack with full band"), "gp": (2, "Guitar Pro file"), "lite": (1, "Level 1 Music Pack")}
+OUTPUTS = {value: (level, name) for value, level, name in (
+    ("stems", 5, "Music Pack with stems"), ("backing", 4, "Music Pack with full band and backing"),
+    ("band", 3, "Music Pack with full band"), ("gp", 2, "Guitar Pro file"), ("lite", 1, "Level 1 Music Pack"))
+    if level <= MAX_LEVEL}
 DEFAULT_OUTPUT = "best"
-OUTPUT_ERROR = "output must be best, stems, backing, band, gp or lite."
+
+
+def one_of(values):
+    """"a", "a or b", "a, b or c"."""
+    return " or ".join(filter(None, [", ".join(values[:-1]), values[-1]]))
+
+
+OUTPUT_ERROR = f"output must be {one_of([DEFAULT_OUTPUT, *OUTPUTS])}."
+
+
+def level_of(name):
+    """The level of a job's file. A name of no known kind counts as the highest."""
+    if name.endswith(CUSTOM):
+        return levels.CUSTOM
+    return next((level for level, _, _, marker in LEVELS if name.endswith(marker)), levels.CUSTOM)
+
+
+def offered_files(job):
+    """The files of a done job that MAX_LEVEL lets out, best first."""
+    names = job.get("files") or [job.get("file")]
+    return [n for n in names if n and level_of(n) <= MAX_LEVEL]
 
 
 def requested_output():
@@ -592,16 +621,18 @@ def view(job, output=DEFAULT_OUTPUT):
     elif job["status"] == "done":
         def url_of(name, first):
             return job_file_url(job["id"], None if first else name)
-        names = job.get("files") or [job.get("file")]
-        file_url = url_of(names[0], True)
-        v.update(file=job.get("file"), file_url=file_url, audio=job.get("audio", True))
+        names = offered_files(job)
+        file_url = url_of(names[0], True) if names else None
+        v["audio"] = job.get("audio", True)
+        if names:
+            v.update(file=names[0], file_url=file_url)
         # Every file of the job; the first is the main one (`file`, `file_url`).
         v["files"] = [{"name": n, "file_url": url_of(n, i == 0)} for i, n in enumerate(names)]
         # The outputs in level order, each available or not, with the reason when it is not.
         why = skip_reasons(read_log(job["id"]))
         by_name = {f["name"]: f for f in v["files"]}
         v["outputs"] = []
-        for level, what, _, marker in LEVELS:
+        for level, what, _, marker in LEVELS[:MAX_LEVEL]:
             f = next((f for n, f in by_name.items() if n.endswith(marker)), None)
             o = {"level": level, "title": f"Level {level}", "description": what, "available": bool(f),
                  "can_make": can_make(job, level)}
@@ -615,18 +646,19 @@ def view(job, output=DEFAULT_OUTPUT):
         custom = next((f for n, f in by_name.items() if n.endswith(CUSTOM)), None)
         if custom:
             v["custom_stems"] = custom
-        if job.get("custom_error"):
+        if job.get("custom_error") and MAX_LEVEL == levels.CUSTOM:
             v["custom_stems_error"] = job["custom_error"]
         if output != DEFAULT_OUTPUT:
             level, label = OUTPUTS[output]
             chosen = next(o for o in v["outputs"] if o["level"] == level)
             if not chosen["available"]:
-                del v["file"], v["file_url"]
+                v.pop("file", None)
+                v.pop("file_url", None)
                 v.update(status="failed", error=f"No {label}: {chosen['reason']}")
                 return v
             v.update(file=chosen["name"], file_url=chosen["file_url"])
             file_url = chosen["file_url"]
-        if OPEN_TEMPLATE:
+        if OPEN_TEMPLATE and file_url:
             v["open_url"] = (OPEN_TEMPLATE.replace("{url_raw}", file_url)
                              .replace("{url}", quote(file_url, safe="")))
     return v
@@ -928,7 +960,7 @@ def can_make(job, level):
     download instead."""
     if job["status"] != "done" or job.get("lite") or job.get("purged") or has_output(job, level):
         return False
-    return level != 5 or stems.available()
+    return level <= MAX_LEVEL and (level != 5 or stems.available())
 
 
 def make_output(job_id, level):
@@ -992,13 +1024,16 @@ def full_band_pack(job):
 
 
 def can_add_custom(job):
-    return job["status"] == "done" and not (job.get("lite") or job.get("purged")) and full_band_pack(job) is not None
+    return (MAX_LEVEL == levels.CUSTOM and job["status"] == "done" and not (job.get("lite") or job.get("purged"))
+            and full_band_pack(job) is not None)
 
 
 def no_custom(job):
     """Why a job cannot be given custom stems, or None."""
     if not job:
         return "No such job"
+    if MAX_LEVEL < levels.CUSTOM:
+        return "Custom stems are not offered by this service"
     if job["status"] != "done":
         return f"Job is {job['status']}"
     if not can_add_custom(job):
@@ -1270,7 +1305,7 @@ def api_retry_stems():
 def api_make():
     value = param("output")
     if value not in OUTPUTS:
-        return api_error(400, "output must be stems, backing, band, gp or lite.")
+        return api_error(400, f"output must be {one_of(list(OUTPUTS))}.")
     err = make_output(param("id"), OUTPUTS[value][0])
     if err:
         return api_error(404 if err == "No such job" else 409, err)
@@ -1311,13 +1346,14 @@ def api_file():
         return api_error(409, f"Job is {job['status']}; no file available")
     if job.get("purged"):
         return api_error(410, "The files of this job were deleted; start the song again")
-    name = param("name") or job.get("file", "")
+    names = offered_files(job)
+    name = param("name") or next(iter(names), "")
     if output != DEFAULT_OUTPUT and not param("name"):
         marker = next(marker for level, _, _, marker in LEVELS if level == OUTPUTS[output][0])
-        name = next((n for n in job.get("files") or [job.get("file", "")] if n.endswith(marker)), None)
+        name = next((n for n in names if n.endswith(marker)), None)
         if not name:
             return api_error(404, f"This job has no {OUTPUTS[output][1]}")
-    if name not in (job.get("files") or [job.get("file")]):   # only files the job produced
+    if name not in names:   # only files the job produced, and no higher than MAX_LEVEL
         return api_error(404, "No such file in this job")
     path = JOBS / job["id"] / "out" / name
     if job["status"] != "done" or not path.is_file():
@@ -1357,7 +1393,7 @@ def opensearch():
 def health():
     if not authorized("health"):  # liveness stays open for the container healthcheck, but says nothing else
         return emit({"ok": True}, headers=api_headers())
-    info = {"ok": True, "release": upstream_release(), "stems": stems.available()}
+    info = {"ok": True, "release": upstream_release(), "stems": MAX_LEVEL >= levels.AI and stems.available()}
     if DESKTOP:
         info["active"] = active_work()   # the app asks before it quits to install an update
     emit(info, headers=api_headers())
@@ -1513,10 +1549,15 @@ def download_button(lite=False, alt=False):
     lite download. The main button comes first, so Enter in the form presses it."""
     cls = ' class="btn alt"' if alt else ""
     flag = ' name="lite" value="1"'
+    if MAX_LEVEL == levels.LITE:   # every download is a Level 1 download, so there is nothing to skip
+        return f"<button{cls}>Download</button>"
+    stems_offered = MAX_LEVEL >= levels.AI
+    skip_stems = ('<button name="no_stems" value="1">Skip Stems<span>The Guitar Pro file and Music Packs, without stems.</span></button>'
+                  if stems_offered else "")
     return (f'<div class="split"><button{cls}{flag if lite else ""}>{"Level 1 download" if lite else "Download"}</button>'
             '<details class="more"><summary aria-label="More download options" title="More download options"></summary>'
-            '<div class="menu"><button name="no_stems" value="1">Skip Stems<span>The Guitar Pro file and Music Packs, without stems.</span></button>'
-            f'<button{flag}>Skip Audio + Stems<span>Tab and YouTube sync only.</span></button></div></details></div>')
+            f'<div class="menu">{skip_stems}'
+            f'<button{flag}>{"Skip Audio + Stems" if stems_offered else "Skip Audio"}<span>Tab and YouTube sync only.</span></button></div></details></div>')
 
 
 # Closes a download menu on Escape or a click elsewhere (it opens and works without this).
@@ -1707,7 +1748,8 @@ def settings_dialog():
               '<button type="button" class="btn alt" id="set-copy" data-copy-from="set-token">Copy</button>'
               '<button type="button" class="btn alt" id="set-generate">Generate new token</button>'
               '<button type="button" class="btn alt" id="set-clear">Clear</button></div>'))
-    groups = "".join(f'<h2>{title}</h2><div class="files">{rows}</div>' for title, rows in (
+    groups = "".join(f'<div{" hidden" if title == "Stems" and MAX_LEVEL < levels.AI else ""}><h2>{title}</h2>'
+                     f'<div class="files">{rows}</div></div>' for title, rows in (
         ("Downloads", downloads), ("Stems", separating), ("Storage", storage), ("Open in", opening), ("Advanced", advanced)))
     return ('<dialog id="settings" aria-labelledby="settings-title"><h2 id="settings-title">Settings</h2>'
             f'<form id="set-form" novalidate style="display:block;margin:0">{groups}'
@@ -1830,6 +1872,12 @@ def pager(number, pages):
             f'<span class="meta">Page {number} of {pages}</span>{link(number + 1, "Older &rarr;")}</nav>')
 
 
+# What the front page says it makes, by MAX_LEVEL.
+SUBTITLES = {1: "Tab and YouTube sync.", 2: "Tab and full band audio.", 3: "Tab and full band audio.",
+             4: "Tab, full band and backing audio.", 5: "Tab, full band and backing audio, and stems.",
+             6: "Tab, full band and backing audio, and stems."}
+
+
 def index():
     jobs = all_jobs()
     pages = max((len(jobs) + PAGE_SIZE - 1) // PAGE_SIZE, 1)
@@ -1852,10 +1900,10 @@ def index():
               + "</div>" + delete_all + ('<ul class="group">' + rows + "</ul>" if rows else '<p class="sub">Nothing yet.</p>')
               + pager(number, pages))
     # The form makes everything that applies. Say so when stems are not possible, rather than hiding it.
-    stems_note = ("" if stems.available() else '<p class="warn">Stems are unavailable: '
+    stems_note = ("" if MAX_LEVEL < levels.AI or stems.available() else '<p class="warn">Stems are unavailable: '
                   + ("the stem separator is not installed" if stems.enabled() else "they are turned off") + ".</p>")
     page("Tab Sync Service", f"""
-<h1>Tab Sync Service</h1><p class="sub">Tab, full band and backing audio, and stems.</p>
+<h1>Tab Sync Service</h1><p class="sub">{SUBTITLES[MAX_LEVEL]}</p>
 {stems_note}<form method="post" action="/get" id="search">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
 <button>Download</button></form>
@@ -2017,13 +2065,14 @@ def job_page():
                 if o["reason"] not in ("not made", LITE_SKIPPED):
                     info += f'<p class="meta">{esc(o["reason"][:1].upper() + o["reason"][1:])}</p>'
                 if v.get("lite"):
-                    action = again_button(job, "Download", "Start the full download, which makes Levels 2 to 5")
+                    action = again_button(job, "Download", "Start the full download, which makes "
+                                          + ("Level 2" if MAX_LEVEL == 2 else f"Levels 2 to {min(MAX_LEVEL, levels.AI)}"))
                 elif o["can_make"]:
                     action = make_button(job, o["level"])
                 else:
                     action = '<button type="button" class="btn alt" disabled>Not made</button>'
             rows.append(f'<div class="file level-{o["level"]}">{info}</div>{action}</div>')
-        if v.get("custom_stems") or v["can_add_custom_stems"]:
+        if v.get("custom_stems") or v["can_add_custom_stems"]:   # neither when MAX_LEVEL is below 6
             info = ('<div class="info"><h3>Level 6<span class="kind">MPAK with Custom Stems'
                     + (file_size(job["id"], custom["name"]) if custom else "")
                     + '</span></h3><p class="meta">Music Pack with stems you supply, from YouTube or files</p>'
