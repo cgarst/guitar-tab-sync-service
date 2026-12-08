@@ -25,6 +25,7 @@ GPSYNC_WAITING exists, and the wait does not count toward the job's time limit.
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -576,7 +577,7 @@ def start_shift(song_start, first_point, sound):
     """Seconds to move all stems by: silence to add to their start, or (negative) to cut from it. `song_start` is where
     the song's audio starts on the stems' timeline, `first_point` the first bar there, `sound` their first sound."""
     if first_point < 0:   # no bar may fall before the stems begin
-        return round(-first_point, 3)
+        return math.ceil(-first_point * 1000) / 1000   # up: rounding down would leave the bar before 0
     # what the stems have before the song's audio starts is cut, as far as it is silent and holds no bar
     cut = min(song_start, sound - SOUND_MARGIN, first_point)
     return -int(cut * 1000) / 1000 if cut >= 0.001 else 0.0
