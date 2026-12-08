@@ -682,7 +682,7 @@ def main():
         return lite_job(song_id)
 
     # Stems are made whenever the separator is there; without it (or when it fails) that output is skipped.
-    want_stems = not args.no_stems and MAX_LEVEL >= levels.AI
+    want_stems = not args.no_stems and levels.makes(levels.AI)
     if want_stems:
         try:
             check_separator()
@@ -708,12 +708,13 @@ def main():
     bars = check_points(gp_path, points)
     # First: it needs only the tab and sync points, so a failed audio download does not cost it.
     lite_out = Path(f"{base} (lite).mpak")
-    try:
-        build_lite_pack(lite_out, title=title, artist=artist, gp_path=gp_path, video_id=video_id, points=points,
-                        revision_id=revision_id, categories=data.get("categories", {}), meta=data)
-    except Exception as e:
-        print(f"  WARNING: could not make the Level 1 pack: {e}", flush=True)
-    offer_backing = MAX_LEVEL >= levels.BACKING
+    if levels.makes(levels.LITE):
+        try:
+            build_lite_pack(lite_out, title=title, artist=artist, gp_path=gp_path, video_id=video_id, points=points,
+                            revision_id=revision_id, categories=data.get("categories", {}), meta=data)
+        except Exception as e:
+            print(f"  WARNING: could not make the Level 1 pack: {e}", flush=True)
+    offer_backing = levels.makes(levels.BACKING)
     backing_entry = choose_backing(data.get("categories", {}).get("backing", []), data) if offer_backing else None
 
     want_band = True
@@ -746,9 +747,9 @@ def main():
         except Exception as e:
             print(f"  WARNING: stems skipped: {e}", flush=True)
     else:
-        step(3, "Separating stems... skipped" if MAX_LEVEL >= levels.AI else "No more processing")
+        step(3, "Separating stems... skipped" if levels.makes(levels.AI) else "No more processing")
 
-    step(4, "Packing the .mpak files and the Guitar Pro file..." if MAX_LEVEL >= levels.BAND else "Saving the files...")
+    step(4, "Packing the .mpak files and the Guitar Pro file..." if any(map(levels.makes, (levels.BAND, levels.BACKING, levels.AI))) else "Saving the files...")
     sync_bytes = mpak.json_bytes(mpak.build_sync(points, video_id, revision_id, bars=bars))
     outputs = []
 
@@ -759,7 +760,7 @@ def main():
 
     if stems:
         pack(Path(f"{base} (AI stems).mpak"), stems, None)
-    if MAX_LEVEL >= levels.BAND:
+    if levels.makes(levels.BAND):
         pack(Path(f"{base} (full band).mpak"), [], None)
     if backing_path:
         backing = (backing_path, backing_entry["videoId"],
@@ -767,7 +768,7 @@ def main():
                    backing_label(backing_entry))
         pack(Path(f"{base} (full band + backing).mpak"), [], backing)
     gp_out = Path(f"{base}_synced.gp")
-    if synced_by_upstream.is_file():
+    if levels.makes(levels.GP) and synced_by_upstream.is_file():
         shutil.move(str(synced_by_upstream), gp_out)
         print(f"Saved: {gp_out}")
     if gp_out.is_file():
@@ -775,7 +776,7 @@ def main():
     made = bool(outputs)   # a lite pack alone is not what a full job was asked for
     if made and lite_out.is_file():
         outputs.append(lite_out)
-    if MAX_LEVEL >= levels.AI and separator.available() and not stems:
+    if levels.makes(levels.AI) and separator.available() and not stems:
         # The stems are missing but the separator is there: keep what a retry needs.
         save_resume(work, gp=gp_path.name, mix=mix_path.name, base=base, artist=artist, title=title,
                     revision_id=revision_id, points=points, video_id=video_id)

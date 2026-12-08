@@ -41,7 +41,7 @@ import on_android
 import platform_compat
 import sources
 import stems
-from levels import MAX_LEVEL
+from levels import MAX_LEVEL, ONLY_LEVEL
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 JOBS = DATA / "jobs"
@@ -343,7 +343,8 @@ def create_job(song, force=False, matched=None, name=None, lite=False, no_stems=
     it has none made by the current code (`created` is then true: work was started).
     A job told to skip stems never serves a request that wants them.
     Serialized, so two requests for the same song at once start one job."""
-    lite = lite or MAX_LEVEL == levels.LITE
+    lite = (lite and levels.offers(levels.LITE)) or MAX_LEVEL == levels.LITE
+    no_stems = no_stems and not ONLY_LEVEL
     with _create_lock:
         return _create_job(song, force, matched, name, lite, no_stems)
 
@@ -355,6 +356,10 @@ def _create_job(song, force, matched, name=None, lite=False, no_stems=False):
             if j["song"] == song and j["status"] in ("queued", "running", "done"):
                 if j["status"] == "done" and (j.get("code") != version
                                               or not (JOBS / j["id"] / "out" / j.get("file", "")).is_file()):
+                    continue
+                if j.get("only_level") not in (None, ONLY_LEVEL):
+                    continue   # made as the one download of another level
+                if ONLY_LEVEL and j["status"] == "done" and not has_output(j, 3 if ONLY_LEVEL == levels.CUSTOM else ONLY_LEVEL):
                     continue
                 if j.get("lite"):
                     if not lite:
@@ -383,6 +388,8 @@ def _create_job(song, force, matched, name=None, lite=False, no_stems=False):
         job["no_stems"] = True
     if MAX_LEVEL < levels.AI and not lite:
         job["max_level"] = MAX_LEVEL
+    if ONLY_LEVEL:
+        job["only_level"] = ONLY_LEVEL
     if name:
         job["name"] = name  # a retry keeps the failed job's "artist - title" until the new log has its own
     if matched:
@@ -528,14 +535,15 @@ KINDS = {level: kind for level, _, kind, _ in LEVELS}
 # What a caller may ask for with `output`: value -> (level, name). "best" is the default: the highest level the job made.
 OUTPUTS = {value: (level, name) for value, level, name in (
     ("stems", 5, "Music Pack with stems"), ("backing", 4, "Music Pack with full band and backing"),
-    ("band", 3, "Music Pack with full band"), ("gp", 2, "Guitar Pro file"), ("lite", 1, "Level 1 Music Pack"))
-    if level <= MAX_LEVEL}
+    ("band", 3, "Music Pack with full band"), ("gp", 2, "Guitar Pro file"),
+    ("lite", 1, "Music Pack" if ONLY_LEVEL else "Level 1 Music Pack"))
+    if levels.offers(level)}
 DEFAULT_OUTPUT = "best"
 
 
 def one_of(values):
     """"a", "a or b", "a, b or c"."""
-    return " or ".join(filter(None, [", ".join(values[:-1]), values[-1]]))
+    return " or ".join(filter(None, [", ".join(values[:-1]), *values[-1:]]))
 
 
 OUTPUT_ERROR = f"output must be {one_of([DEFAULT_OUTPUT, *OUTPUTS])}."
@@ -549,9 +557,16 @@ def level_of(name):
 
 
 def offered_files(job):
-    """The files of a done job that MAX_LEVEL lets out, best first."""
+    """The files of a done job that are offered, best first."""
     names = job.get("files") or [job.get("file")]
-    return [n for n in names if n and level_of(n) <= MAX_LEVEL]
+    return [n for n in names if n and levels.offers(level_of(n))]
+
+
+def unnumbered(text):
+    """`text` for the screen: with ONLY_LEVEL set, without the level numbers that logs and errors carry."""
+    if not (ONLY_LEVEL and text):
+        return text
+    return re.sub(r"Level \d", "the file", re.sub(r"(?:the )?Level \d pack", "the pack", text))
 
 
 def requested_output():
@@ -632,14 +647,16 @@ def view(job, output=DEFAULT_OUTPUT):
         why = skip_reasons(read_log(job["id"]))
         by_name = {f["name"]: f for f in v["files"]}
         v["outputs"] = []
-        for level, what, _, marker in LEVELS[:MAX_LEVEL]:
+        for level, what, kind, marker in LEVELS:
+            if not levels.offers(level):
+                continue
             f = next((f for n, f in by_name.items() if n.endswith(marker)), None)
-            o = {"level": level, "title": f"Level {level}", "description": what, "available": bool(f),
+            o = {"level": level, "title": kind if ONLY_LEVEL else f"Level {level}", "description": what, "available": bool(f),
                  "can_make": can_make(job, level)}
             if f:
                 o.update(name=f["name"], file_url=f["file_url"])
             else:
-                o["reason"] = why.get(level) or (LITE_SKIPPED if job.get("lite") else "not made")
+                o["reason"] = why.get(level) or (LITE_SKIPPED if job.get("lite") and not ONLY_LEVEL else "not made")
             v["outputs"].append(o)
         v["can_retry_stems"] = can_retry_stems(job)
         v["can_add_custom_stems"] = can_add_custom(job)
@@ -771,6 +788,7 @@ def run(job_id):
         job.update(status="done", file=files[0], audio=True, files=files)
     else:
         lines = [l.strip() for l in text.splitlines() if l.strip()]
+        error = error or skip_reasons(text).get(ONLY_LEVEL)   # why the one download is missing
         job.update(status="failed", error=error or (lines[-1] if lines else f"exit code {rc}"))
     write_job(job)
     (d / STOP).unlink(missing_ok=True)   # asked for too late: the job had already ended
@@ -939,7 +957,7 @@ def run_add(job_id):
             why = "Stopped"
         elif rc != 0:
             lines = [l.strip() for l in text.splitlines() if l.strip()]
-            why = error or (lines[-1] if lines else f"exit code {rc}")
+            why = error or (None if level in skip_reasons(text) else lines[-1] if lines else f"exit code {rc}")
         else:   # the run may have said why itself
             why = None if level in skip_reasons(text) else "the run did not produce it"
         if why:
@@ -960,7 +978,7 @@ def can_make(job, level):
     download instead."""
     if job["status"] != "done" or job.get("lite") or job.get("purged") or has_output(job, level):
         return False
-    return level <= MAX_LEVEL and (level != 5 or stems.available())
+    return levels.offers(level) and (level != 5 or stems.available())
 
 
 def make_output(job_id, level):
@@ -1393,7 +1411,7 @@ def opensearch():
 def health():
     if not authorized("health"):  # liveness stays open for the container healthcheck, but says nothing else
         return emit({"ok": True}, headers=api_headers())
-    info = {"ok": True, "release": upstream_release(), "stems": MAX_LEVEL >= levels.AI and stems.available()}
+    info = {"ok": True, "release": upstream_release(), "stems": levels.makes(levels.AI) and stems.available()}
     if DESKTOP:
         info["active"] = active_work()   # the app asks before it quits to install an update
     emit(info, headers=api_headers())
@@ -1549,7 +1567,7 @@ def download_button(lite=False, alt=False):
     lite download. The main button comes first, so Enter in the form presses it."""
     cls = ' class="btn alt"' if alt else ""
     flag = ' name="lite" value="1"'
-    if MAX_LEVEL == levels.LITE:   # every download is a Level 1 download, so there is nothing to skip
+    if ONLY_LEVEL or MAX_LEVEL == levels.LITE:   # one kind of download, so there is nothing to skip
         return f"<button{cls}>Download</button>"
     stems_offered = MAX_LEVEL >= levels.AI
     skip_stems = ('<button name="no_stems" value="1">Skip Stems<span>The Guitar Pro file and Music Packs, without stems.</span></button>'
@@ -1583,10 +1601,13 @@ def integration_dialog():
     entries = [  # (id, name, path, what it does, [(label, path)] to choose the file from)
         ("url-web", "Web UI", "/get?q=$s",
          "Opens this service in the browser. Search text lists the results to pick from; a song ID or URL starts its job. "
+         "The finished job has the file to download." if ONLY_LEVEL else
          "The finished job lists each file it made, for you to choose.", None),
         ("url-headless", "Headless, first result", headless,
          "Starts a job for the first search result without asking, and returns the job as JSON. When the job is done, "
-         "its file_url downloads the file chosen here. If the job could not make that file, it reports a failure.",
+         + ("its file_url downloads the file." if ONLY_LEVEL else
+            "its file_url downloads the file chosen here. If the job could not make that file, it reports a failure."),
+         None if ONLY_LEVEL else
          [("Highest level available", headless)] + [(label, f"{headless}&output={value}") for value, (_, label) in OUTPUTS.items()]),
     ]
     rows = ""
@@ -1748,7 +1769,7 @@ def settings_dialog():
               '<button type="button" class="btn alt" id="set-copy" data-copy-from="set-token">Copy</button>'
               '<button type="button" class="btn alt" id="set-generate">Generate new token</button>'
               '<button type="button" class="btn alt" id="set-clear">Clear</button></div>'))
-    groups = "".join(f'<div{" hidden" if title == "Stems" and MAX_LEVEL < levels.AI else ""}><h2>{title}</h2>'
+    groups = "".join(f'<div{" hidden" if title == "Stems" and not levels.makes(levels.AI) else ""}><h2>{title}</h2>'
                      f'<div class="files">{rows}</div></div>' for title, rows in (
         ("Downloads", downloads), ("Stems", separating), ("Storage", storage), ("Open in", opening), ("Advanced", advanced)))
     return ('<dialog id="settings" aria-labelledby="settings-title"><h2 id="settings-title">Settings</h2>'
@@ -1876,6 +1897,8 @@ def pager(number, pages):
 SUBTITLES = {1: "Tab and YouTube sync.", 2: "Tab and full band audio.", 3: "Tab and full band audio.",
              4: "Tab, full band and backing audio.", 5: "Tab, full band and backing audio, and stems.",
              6: "Tab, full band and backing audio, and stems."}
+# And by ONLY_LEVEL, where it differs.
+ONLY_SUBTITLES = {5: "Tab and stems.", 6: "Tab and your own stems."}
 
 
 def index():
@@ -1884,7 +1907,7 @@ def index():
     number = min(page_param(), pages)   # a page that deletes have emptied shows the last one
     rows = "".join(
         f'<li><span><a href="/job?id={esc(j["id"])}">{esc(view(j)["name"] or "Song " + j["song"])}</a>'
-        f'{" <span class=meta>Level 1</span>" if j.get("lite") else ""}</span>'
+        f'{" <span class=meta>Level 1</span>" if j.get("lite") and not ONLY_LEVEL else ""}</span>'
         f'<span class="row-end">{pill(shown_status(j))} <span class="meta">{esc(fmt_duration(view(j)["duration_seconds"]))}</span>'
         f'{"" if j["status"] in ("queued", "running") else delete_button(j["id"], hidden=True, from_page=number)}</span></li>'
         for j in jobs[(number - 1) * PAGE_SIZE:number * PAGE_SIZE])
@@ -1900,10 +1923,10 @@ def index():
               + "</div>" + delete_all + ('<ul class="group">' + rows + "</ul>" if rows else '<p class="sub">Nothing yet.</p>')
               + pager(number, pages))
     # The form makes everything that applies. Say so when stems are not possible, rather than hiding it.
-    stems_note = ("" if MAX_LEVEL < levels.AI or stems.available() else '<p class="warn">Stems are unavailable: '
+    stems_note = ("" if not levels.makes(levels.AI) or stems.available() else '<p class="warn">Stems are unavailable: '
                   + ("the stem separator is not installed" if stems.enabled() else "they are turned off") + ".</p>")
     page("Tab Sync Service", f"""
-<h1>Tab Sync Service</h1><p class="sub">{SUBTITLES[MAX_LEVEL]}</p>
+<h1>Tab Sync Service</h1><p class="sub">{ONLY_SUBTITLES.get(ONLY_LEVEL) or SUBTITLES[MAX_LEVEL]}</p>
 {stems_note}<form method="post" action="/get" id="search">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
 <button>Download</button></form>
@@ -1978,7 +2001,7 @@ def delete_button(job_id, hidden=False, from_page=1):
 
 def stop_button(job):
     retrying = (JOBS / job["id"] / "out" / "work" / "resume.json").is_file() and job.get("files")
-    ask = (f"Stop making Level {adding_level(job)}?" if job.get("adding") else
+    ask = (unnumbered(f"Stop making Level {adding_level(job)}?") if job.get("adding") else
            "Stop making the stems?" if retrying else "Stop this job and delete the files it made?")
     return (f'<form method="post" action="/stop" style="margin:0" onsubmit="return confirm(&quot;{ask}&quot;)">'
             f'<input type="hidden" name="id" value="{esc(job["id"])}"><button class="btn alt small">Stop</button></form>')
@@ -2001,10 +2024,11 @@ def again_button(job, label, title):
 
 
 def make_button(job, level):
-    title = "Separate the stems and pack them" if level == 5 else f"Make Level {level} and add it to this job"
+    title = "Separate the stems and pack them" if level == 5 else unnumbered(f"Make Level {level} and add it to this job")
+    label = "Make the file" if ONLY_LEVEL else f"Make Level {level}"
     return (f'<form method="post" action="/make" style="margin:0"><input type="hidden" name="id" value="{esc(job["id"])}">'
             f'<input type="hidden" name="level" value="{level}">'
-            f'<button class="btn alt" title="{title}" aria-label="Make Level {level}">Make</button></form>')
+            f'<button class="btn alt" title="{title}" aria-label="{label}">Make</button></form>')
 
 
 def file_size(job_id, name):
@@ -2056,16 +2080,19 @@ def job_page():
         for o in outputs:
             kind = KINDS[o["level"]]
             size = file_size(job["id"], o["name"]) if o["available"] else ""
-            info = f'<div class="info"><h3>{esc(o["title"])}<span class="kind">{esc(kind)}{size}</span></h3><p class="meta">{esc(o["description"])}</p>'
+            subtype = ("" if ONLY_LEVEL else esc(kind)) + (size.removeprefix(" &middot; ") if ONLY_LEVEL else size)
+            info = f'<div class="info"><h3>{esc(o["title"])}<span class="kind">{subtype}</span></h3><p class="meta">{esc(o["description"])}</p>'
             if o["available"]:
                 cls = "btn" if o["level"] == primary else "btn alt"
                 action = f'<a class="{cls}" href="{esc(o["file_url"])}" aria-label="Download {esc(kind)}">Download</a>'
             else:
                 # The button says where the file stands; a line of text is added only when there is a cause to tell.
                 if o["reason"] not in ("not made", LITE_SKIPPED):
-                    info += f'<p class="meta">{esc(o["reason"][:1].upper() + o["reason"][1:])}</p>'
+                    reason = unnumbered(o["reason"])
+                    info += f'<p class="meta">{esc(reason[:1].upper() + reason[1:])}</p>'
                 if v.get("lite"):
-                    action = again_button(job, "Download", "Start the full download, which makes "
+                    action = again_button(job, "Download", "Download this song again" if ONLY_LEVEL else
+                                          "Start the full download, which makes "
                                           + ("Level 2" if MAX_LEVEL == 2 else f"Levels 2 to {min(MAX_LEVEL, levels.AI)}"))
                 elif o["can_make"]:
                     action = make_button(job, o["level"])
@@ -2073,7 +2100,8 @@ def job_page():
                     action = '<button type="button" class="btn alt" disabled>Not made</button>'
             rows.append(f'<div class="file level-{o["level"]}">{info}</div>{action}</div>')
         if v.get("custom_stems") or v["can_add_custom_stems"]:   # neither when MAX_LEVEL is below 6
-            info = ('<div class="info"><h3>Level 6<span class="kind">MPAK with Custom Stems'
+            info = (f'<div class="info"><h3>{"MPAK with Custom Stems" if ONLY_LEVEL else "Level 6"}<span class="kind">'
+                    + ("" if ONLY_LEVEL else "MPAK with Custom Stems")
                     + (file_size(job["id"], custom["name"]) if custom else "")
                     + '</span></h3><p class="meta">Music Pack with stems you supply, from YouTube or files</p>'
                     + (f'<p class="meta">{esc(v["custom_stems_error"])}</p>' if v.get("custom_stems_error") else "") + "</div>")
@@ -2087,8 +2115,8 @@ def job_page():
     if v.get("stopped"):
         parts.append('<p class="warn">The job was stopped and its files were deleted.</p>')
     elif v["status"] == "failed":
-        parts.append(f'<p class="err">{esc(v["error"])}</p>')
-    log = read_log(job["id"]).strip()
+        parts.append(f'<p class="err">{esc(unnumbered(v["error"]))}</p>')
+    log = unnumbered(read_log(job["id"]).strip())
     parts.append('<div class="loghead"><h2>Log</h2><button type="button" class="copy" id="copylog">Copy</button></div>')
     parts.append(f'<pre id="log">{esc(log) or "(no output yet)"}</pre>')
     parts.append(f'<p class="meta">Job {esc(v["id"])} &middot; created {esc(v["created"])} &middot; '

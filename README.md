@@ -122,6 +122,10 @@ choose audio files, or both, and select **Add stems**. The job makes `<name> (cu
    # served. For example, 3 stops at the full band Music Pack.
    # MAX_LEVEL=6
 
+   # Offer one level as the only download, without level numbers (1 to 6; MAX_LEVEL is then ignored). With 6, a job gets the
+   # song ready and you add your stems on its page.
+   # ONLY_LEVEL=
+
    # Set to 0 to make no stems.
    # STEMS_ENABLED=1
 

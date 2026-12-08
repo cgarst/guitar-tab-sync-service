@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline tests for MAX_LEVEL: python3 tests/test_levels.py"""
+"""Offline tests for MAX_LEVEL and ONLY_LEVEL: python3 tests/test_levels.py"""
 import json, subprocess, sys, unittest
 
 import test_mpak
@@ -23,8 +23,9 @@ class MaxLevel(unittest.TestCase):
                        env=self.env(UPSTREAM_PYTHON=sys.executable, **extra))
         return job_id
 
-    def call(self, command, max_level, **params):
-        env = self.env(PUBLIC_BASE_URL="http://h", MAX_LEVEL=str(max_level), **{f"v_{k}": v for k, v in params.items()})
+    def call(self, command, max_level, only="", **params):
+        env = self.env(PUBLIC_BASE_URL="http://h", MAX_LEVEL=str(max_level), ONLY_LEVEL=str(only),
+                       **{f"v_{k}": v for k, v in params.items()})
         out = subprocess.run([sys.executable, str(ROOT / "tests" / "cgi_adapter.py"), command], capture_output=True,
                              text=True, env=env, check=True, timeout=30).stdout
         head, body = out.split("\n\n", 1)
@@ -82,6 +83,33 @@ class MaxLevel(unittest.TestCase):
         v = json.loads(self.call("api-job", 1, id=job_id)[1])
         self.assertEqual((v["status"], v["file"]), ("done", f"{BASE} (lite).mpak"))
         self.assertEqual([o["level"] for o in v["outputs"]], [1])
+
+    def test_only_one_level_is_made(self):
+        for level, suffix in ((2, "_synced.gp"), (3, " (full band).mpak"), (4, " (full band + backing).mpak"),
+                              (5, " (AI stems).mpak"), (6, " (full band).mpak")):
+            with self.subTest(level=level):
+                p, out = self.job("23063", ONLY_LEVEL=str(level))
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual([x.name for x in out.iterdir() if x.is_file()], [BASE + suffix])
+                (out / (BASE + suffix)).unlink()
+
+    def test_only_one_level_is_shown_without_level_numbers(self):
+        job_id = self.finished()   # made without the setting, so it has every file
+        for level in range(1, 7):
+            with self.subTest(level=level):
+                v = json.loads(self.call("api-job", 6, only=level, id=job_id)[1])
+                self.assertEqual([o["level"] for o in v["outputs"]], [level] if level < 6 else [])
+                self.assertEqual(len(v["files"]), 1 if level < 6 else 0)
+                for page in (self.call("job", 6, only=level, id=job_id)[1], self.call("index", 6, only=level)[1]):
+                    self.assertNotRegex(page, r"Level \d")
+                    self.assertNotIn("output=", page)
+                    self.assertNotIn("Skip ", page.split("<main>")[1])
+
+    def test_only_stems_that_cannot_be_made_fails_the_job_with_the_reason(self):
+        job_id = self.finished(ONLY_LEVEL="5", STEMS_ENABLED="0")
+        v = json.loads(self.call("api-job", 6, only=5, id=job_id)[1])
+        self.assertEqual(v["status"], "failed")
+        self.assertIn("Stems are turned off", v["error"])
 
     def test_a_bad_value_is_refused(self):
         for value in ("0", "7", "three"):
