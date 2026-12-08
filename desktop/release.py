@@ -52,6 +52,13 @@ def new_version(base, channel, run, published):
     return version
 
 
+def local_version(base, published):
+    """The version of a build made outside the release workflow: just after the published alpha of the same base, so that
+    the installed app is on the alpha channel and moves to the next release."""
+    m = re.fullmatch(re.escape(base) + r"-alpha\.(\d+)", published.get("alpha", ""))
+    return f"{base}-alpha.{m[1] if m else 0}.local"
+
+
 def published_versions(base_url=MANIFESTS):
     found = {}
     for channel in CHANNELS:
