@@ -694,8 +694,12 @@ def main():
 
     work = Path("work")
     work.mkdir(exist_ok=True)
+    # A step that only serves levels which are not offered is left out of the count.
+    offer_backing = levels.makes(levels.BACKING)
+    offer_stems = levels.makes(levels.AI)
+    steps = 2 + offer_backing + offer_stems
     # The downloader does the song metadata, video points, tab, untrimmed audio and synced file in one run (sync.py --raw).
-    step(1, "Fetching the tab and audio (song metadata, video points, tab, audio)...")
+    step(1, "Fetching the tab and audio (song metadata, video points, tab, audio)...", steps)
     try:
         gp_path, mix_path, synced_by_upstream, data = run_upstream_raw(song_id, work)
     except Exception as e:
@@ -714,7 +718,6 @@ def main():
                             revision_id=revision_id, categories=data.get("categories", {}), meta=data)
         except Exception as e:
             print(f"  WARNING: could not make the Level 1 pack: {e}", flush=True)
-    offer_backing = levels.makes(levels.BACKING)
     backing_entry = choose_backing(data.get("categories", {}).get("backing", []), data) if offer_backing else None
 
     want_band = True
@@ -728,28 +731,32 @@ def main():
 
     backing_path = None
     if want_band:  # still under the sync lock: both downloads are YouTube requests
-        step(2, "Downloading the backing video...")
+        step(2, "Downloading the backing video...", steps)
         backing_path = work / f"{base} (backing).mp3"
         try:
             download_audio(sync, backing_entry["videoId"], backing_path)
         except Exception as e:
             print(f"  WARNING: backing audio download failed ({e}), so there is no full band/backing pack.")
             backing_path = None
-    else:
-        step(2, "Downloading the backing video... skipped" if offer_backing else "No more downloads")
+    elif offer_backing:
+        step(2, "Downloading the backing video... skipped", steps)
     release_lock()
 
     stems = []
     if want_stems:
-        step(3, "Separating stems...")
+        step(steps - 1, "Separating stems...", steps)
         try:
             stems = separate(mix_path, work, deadline)
         except Exception as e:
             print(f"  WARNING: stems skipped: {e}", flush=True)
-    else:
-        step(3, "Separating stems... skipped" if levels.makes(levels.AI) else "No more processing")
+    elif offer_stems:
+        step(steps - 1, "Separating stems... skipped", steps)
 
-    step(4, "Packing the .mpak files and the Guitar Pro file..." if any(map(levels.makes, (levels.BAND, levels.BACKING, levels.AI))) else "Saving the files...")
+    if any(map(levels.makes, (levels.BAND, levels.BACKING, levels.AI))):
+        last = "Packing the .mpak files and the Guitar Pro file..."
+    else:
+        last = "Saving the files..." if levels.makes(levels.LITE) else "Saving the Guitar Pro file..."
+    step(steps, last, steps)
     sync_bytes = mpak.json_bytes(mpak.build_sync(points, video_id, revision_id, bars=bars))
     outputs = []
 
@@ -770,7 +777,6 @@ def main():
     gp_out = Path(f"{base}_synced.gp")
     if levels.makes(levels.GP) and synced_by_upstream.is_file():
         shutil.move(str(synced_by_upstream), gp_out)
-        print(f"Saved: {gp_out}")
     if gp_out.is_file():
         outputs.append(gp_out)
     made = bool(outputs)   # a lite pack alone is not what a full job was asked for

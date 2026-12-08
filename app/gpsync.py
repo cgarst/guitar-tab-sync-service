@@ -63,7 +63,7 @@ COOKIE = "gpsync_token"
 DESKTOP = os.environ.get("GPSYNC_DESKTOP") == "1"
 
 ID_RE = re.compile(r"^\d{1,9}-[0-9a-f]{6}$")
-STEPS = 4   # mpak_job.py prints [n/4]
+STEPS = 4   # mpak_job.py prints [n/4], or fewer steps when not every level is offered
 LITE_STEPS = 2   # and [n/2] for a lite download
 LITE_SKIPPED = "skipped in a Level 1 download"   # why a lite job lacks the other outputs
 FULL_BAND, CUSTOM = "(full band).mpak", "(custom stems).mpak"
@@ -489,10 +489,11 @@ def read_log(job_id):
 
 
 def parse_log(text):
-    steps = re.findall(r"\[(\d)/\d\]", text)
+    steps = re.findall(r"\[(\d)/(\d)\]", text)
     m = re.search(r"Song: (.+)", text)
     return {
-        "step": int(steps[-1]) if steps else 0,
+        "step": int(steps[-1][0]) if steps else 0,
+        "steps": int(steps[-1][1]) if steps else None,
         "name": m.group(1).strip() if m else None,
     }
 
@@ -610,7 +611,7 @@ def view(job, output=DEFAULT_OUTPUT):
     v = {
         "id": job["id"], "song": job["song"], "status": job["status"],
         "name": job.get("name") or info["name"],
-        "step": info["step"], "steps": LITE_STEPS if job.get("lite") or adding_level(job) == 1 else STEPS,
+        "step": info["step"], "steps": LITE_STEPS if job.get("lite") or adding_level(job) == 1 else info["steps"] or STEPS,
         "created": job["created"], "started": job.get("started"), "finished": job.get("finished"),
         "error": job.get("error"),
         # Run time (elapsed so far while running) and time spent waiting in the queue.
