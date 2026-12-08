@@ -117,7 +117,7 @@ class Desktop(unittest.TestCase):
         self.start(AUTH_TOKEN="sekret", PUBLIC_BASE_URL=f"http://127.0.0.1:{self.port}", GPSYNC_DESKTOP="1")
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?token=sekret", timeout=10) as r:
             text = r.read().decode()
-        self.assertIn(f'value="http://127.0.0.1:{self.port}/api/get?q=$s&amp;first=1&amp;token=sekret"', text)
+        self.assertIn(f'value="http://127.0.0.1:{self.port}/api/get?q=%s&amp;first=1&amp;token=sekret"', text)
         self.assertIn(">Integrations</button>", text)
         self.assertNotIn("<h2>MajesticTab</h2>", text)
 

@@ -46,6 +46,7 @@ ROUTES = [  # (method, path, command)
     ("POST", "/custom", "custom-start"),
     ("GET", "/api/job/file", "api-file"),
     ("GET", "/api/search", "api-search"),
+    ("GET", "/api/audio", "api-audio"),
     ("GET", "/openapi.json", "openapi"),
     ("GET", "/opensearch.xml", "opensearch"),
     ("GET", "/healthz", "health"),

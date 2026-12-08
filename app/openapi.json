@@ -123,6 +123,134 @@
         }
       }
     },
+    "/api/audio": {
+      "get": {
+        "operationId": "fetchAudio",
+        "summary": "Get a video's audio",
+        "description": "`q` is a YouTube video link or search text. A link starts a job whose file is that video's audio, one AAC `.m4a`. Search text starts nothing and answers `409` with the matches. Asking for the same video again returns the existing job. Not for playlists or live streams.",
+        "x-async-job": {
+          "statusLink": "status",
+          "resultLink": "file",
+          "state": "/status",
+          "states": {
+            "pending": [
+              "queued"
+            ],
+            "running": [
+              "running"
+            ],
+            "done": [
+              "done"
+            ],
+            "failed": [
+              "failed"
+            ]
+          },
+          "progress": {
+            "percent": "/progress/percent",
+            "step": "/progress/step",
+            "steps": "/progress/steps",
+            "label": "/progress/name"
+          },
+          "error": "/error"
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A video link, or search text such as an artist and title."
+          },
+          {
+            "$ref": "#/components/parameters/Force"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The job started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "links": {
+              "status": {
+                "$ref": "#/components/links/JobStatus"
+              },
+              "file": {
+                "$ref": "#/components/links/JobFile"
+              }
+            }
+          },
+          "200": {
+            "description": "That video's job is already queued, running, or done; this is that job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "links": {
+              "status": {
+                "$ref": "#/components/links/JobStatus"
+              },
+              "file": {
+                "$ref": "#/components/links/JobFile"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "This service does not fetch audio.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Search text matched videos. Nothing was started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoMatches"
+                }
+              }
+            },
+            "x-choices": {
+              "items": "/matches",
+              "label": "/title",
+              "detail": "/detail",
+              "value": "/url",
+              "parameter": "q"
+            }
+          },
+          "502": {
+            "description": "The search did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs": {
       "post": {
         "operationId": "createJob",
@@ -605,7 +733,7 @@
       "get": {
         "operationId": "opensearch",
         "summary": "OpenSearch description",
-        "description": "The standard OpenSearch description (`rel=\"search\"` in the `Link` header). It has two `Url` templates for the same `{searchTerms}`: `text/html` is the web page for a person, `application/json` is the API address that starts a job. Needs no token and holds no secret.",
+        "description": "The standard OpenSearch description (`rel=\"search\"` in the `Link` header). Its `Url` templates take the same `{searchTerms}`: `text/html` is the web page for a person, `application/json` is the API address that starts a job, and `audio/mp4` (when audio is offered) is the API address that gets a video's audio. Needs no token and holds no secret.",
         "security": [],
         "responses": {
           "200": {
@@ -1264,7 +1392,7 @@
           },
           "source_url": {
             "type": "string",
-            "description": "The song's page at the tab source. Absent when the source's address is unknown."
+            "description": "The song's page at the tab source, or the video of an audio job. Absent when the source's address is unknown."
           },
           "lite": {
             "type": "boolean",
@@ -1406,6 +1534,50 @@
           "custom_stems_error": {
             "type": "string",
             "description": "Why the last request for your own stems made no pack."
+          }
+        }
+      },
+      "VideoMatches": {
+        "type": "object",
+        "required": [
+          "error",
+          "query",
+          "matches"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "title",
+                "url"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "channel": {
+                  "type": "string"
+                },
+                "length": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string",
+                  "description": "The channel and length."
+                },
+                "url": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }

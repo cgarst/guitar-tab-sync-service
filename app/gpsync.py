@@ -4,7 +4,7 @@
 server.py serves HTTP and calls `dispatch(command, params, headers)` for each request. The commands (COMMANDS):
     index | start | job | stop | delete | make | delete-all | custom | custom-start | api-delete | api-stop
     | api-retry-stems | api-make | api-stem-upload | api-custom-stems | api-create | api-list | api-job | api-file
-    | api-search | health | openapi | opensearch
+    | api-search | api-audio | health | openapi | opensearch
 From a shell this file also runs the housekeeping and background commands:
     recover          fail jobs left unfinished by a previous container
     sweep            delete expired files and jobs (FILE_TTL_MINUTES, JOB_TTL_MINUTES)
@@ -62,10 +62,12 @@ COOKIE = "gpsync_token"
 # Set by the desktop app (desktop/): the pages then add what only makes sense there.
 DESKTOP = os.environ.get("GPSYNC_DESKTOP") == "1"
 
-ID_RE = re.compile(r"^\d{1,9}-[0-9a-f]{6}$")
+ID_RE = re.compile(r"^(?:\d{1,9}-[0-9a-f]{6}|v[A-Za-z0-9_-]{11})$")   # a song's job, or a video's audio job
+AUDIO_STEPS = 2   # mpak_job.py prints [n/2] for an audio job
 STEPS = 4   # mpak_job.py prints [n/4], or fewer steps when not every level is offered
 LITE_STEPS = 2   # and [n/2] for a lite download
 LITE_SKIPPED = "skipped in a Level 1 download"   # why a lite job lacks the other outputs
+SEARCH_TIMEOUT = 90   # seconds a video search may take
 FULL_BAND, CUSTOM = "(full band).mpak", "(custom stems).mpak"
 AI_STEMS = ("(AI stems).mpak", "(stems).mpak")   # the second: the name in jobs made before the rename
 UPLOAD_COMMAND = "api-stem-upload"   # the one command whose body is a file (server.py streams it)
@@ -170,7 +172,7 @@ def deny(command):
     if command.startswith("api-"):
         return emit({"error": "A token is required: add token=<token> to the request."}, 401,
                     headers=["Cache-Control: no-store", *CORS])
-    emit("Open the page with ?token=<token>.", 401, "text/plain; charset=utf-8", ["Cache-Control: no-store"])
+    emit("Open the page with ?token=<token>.", 401, "text/plain; charset=utf-8", ["Cache-Control: no-store", *CORS])
 
 
 def param(name):
@@ -399,6 +401,60 @@ def _create_job(song, force, matched, name=None, lite=False, no_stems=False):
     return job, True
 
 
+def audio_offered():
+    """Whether a video's audio can be fetched on its own: not where the service downloads no audio at all."""
+    return MAX_LEVEL > levels.LITE
+
+
+def is_audio(job):
+    return job.get("kind") == "audio"
+
+
+def create_audio_job(video, force=False):
+    """Return (job, created) for a video's audio. A video has one job: it is reused while it waits, runs or has its file,
+    and otherwise replaced."""
+    job_id = f"v{video}"
+    with _create_lock:
+        job = read_job(job_id)
+        if job:
+            busy = job["status"] in ("queued", "running")
+            has_file = job["status"] == "done" and not job.get("purged") and (JOBS / job_id / "out" / job.get("file", "")).is_file()
+            if busy or (has_file and not force):
+                return job, False
+        shutil.rmtree(JOBS / job_id, ignore_errors=True)
+        (JOBS / job_id / "out").mkdir(parents=True)
+        job = {"id": job_id, "song": job_id, "kind": "audio", "video": video, "status": "queued", "created": now(),
+               "code": code_version()}
+        write_job(job)
+        spawn_runner("run", job_id)
+    return job, True
+
+
+def video_url(video):
+    return f"https://www.youtube.com/watch?v={video}"
+
+
+def search_videos(query):
+    """YouTube's matches for the search text (youtube_audio.search). Raises RuntimeError."""
+    if on_android.ENABLED:
+        import youtube_audio
+        try:
+            return youtube_audio.search(query)
+        except Exception as e:
+            raise RuntimeError(str(e)) from e
+    cmd = [PYTHON, str(Path(__file__).resolve().with_name("youtube_audio.py")), query]
+    try:
+        run = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, env=child_env(), timeout=SEARCH_TIMEOUT)
+        if run.returncode:
+            lines = run.stderr.decode(errors="replace").strip().splitlines()
+            raise RuntimeError(lines[-1] if lines else f"exit code {run.returncode}")
+        return json.loads(run.stdout)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError("it took too long") from e
+    except (OSError, ValueError) as e:
+        raise RuntimeError(str(e)) from e
+
+
 _runners = []   # the runner processes this process started and that are still alive
 
 
@@ -560,6 +616,8 @@ def level_of(name):
 def offered_files(job):
     """The files of a done job that are offered, best first."""
     names = job.get("files") or [job.get("file")]
+    if is_audio(job):
+        return [n for n in names if n]
     return [n for n in names if n and levels.offers(level_of(n))]
 
 
@@ -611,7 +669,8 @@ def view(job, output=DEFAULT_OUTPUT):
     v = {
         "id": job["id"], "song": job["song"], "status": job["status"],
         "name": job.get("name") or info["name"],
-        "step": info["step"], "steps": LITE_STEPS if job.get("lite") or adding_level(job) == 1 else info["steps"] or STEPS,
+        "step": info["step"], "steps": (LITE_STEPS if job.get("lite") or adding_level(job) == 1
+                                        else info["steps"] or (AUDIO_STEPS if is_audio(job) else STEPS)),
         "created": job["created"], "started": job.get("started"), "finished": job.get("finished"),
         "error": job.get("error"),
         # Run time (elapsed so far while running) and time spent waiting in the queue.
@@ -621,7 +680,7 @@ def view(job, output=DEFAULT_OUTPUT):
         "status_url": public_url(f"/api/job?id={job['id']}" + ("" if output == DEFAULT_OUTPUT else f"&output={output}")),
         "page_url": public_url(f"/job?id={job['id']}"),
     }
-    src = source_url(job["song"])
+    src = video_url(job["video"]) if is_audio(job) else source_url(job["song"])
     if src:
         v["source_url"] = src
     if job.get("matched"):
@@ -634,6 +693,11 @@ def view(job, output=DEFAULT_OUTPUT):
         v["progress"] = progress_of(read_log(job["id"]))
     if job["status"] == "done" and job.get("purged"):
         v["purged"] = job["purged"]   # the files were deleted (FILE_TTL_MINUTES); start the song again to get them
+    elif job["status"] == "done" and is_audio(job):
+        names = offered_files(job)
+        if names:
+            v.update(audio=True, file=names[0], file_url=job_file_url(job["id"]))
+            v["files"] = [{"name": names[0], "file_url": v["file_url"]}]
     elif job["status"] == "done":
         def url_of(name, first):
             return job_file_url(job["id"], None if first else name)
@@ -775,13 +839,13 @@ def run(job_id):
     if not job:
         return
     d = JOBS / job_id
-    args = [*(["--lite"] if job.get("lite") else []), *(["--no-stems"] if job.get("no_stems") else [])]
+    args = ["--audio"] if is_audio(job) else [*(["--lite"] if job.get("lite") else []), *(["--no-stems"] if job.get("no_stems") else [])]
     rc, error, stopped = run_download(job, args, d / "out")
     if stopped:
         return finish_stopped(job)
     text = read_log(job_id)
     info = parse_log(text)
-    files = output_files(d / "out")
+    files = sorted(p.name for p in (d / "out").glob("*.m4a")) if is_audio(job) else output_files(d / "out")
     job["finished"] = now()
     job["name"] = info["name"] or job.get("name")
     if rc == 0 and files:
@@ -977,7 +1041,7 @@ def has_output(job, level):
 def can_make(job, level):
     """A done job that lacks this output and can be given it. A Level 1 download is not added to: its page starts a full
     download instead."""
-    if job["status"] != "done" or job.get("lite") or job.get("purged") or has_output(job, level):
+    if job["status"] != "done" or is_audio(job) or job.get("lite") or job.get("purged") or has_output(job, level):
         return False
     return levels.offers(level) and (level != 5 or stems.available())
 
@@ -1043,7 +1107,7 @@ def full_band_pack(job):
 
 
 def can_add_custom(job):
-    return (MAX_LEVEL == levels.CUSTOM and job["status"] == "done" and not (job.get("lite") or job.get("purged"))
+    return (MAX_LEVEL == levels.CUSTOM and job["status"] == "done" and not (is_audio(job) or job.get("lite") or job.get("purged"))
             and full_band_pack(job) is not None)
 
 
@@ -1269,6 +1333,30 @@ def api_create():
     emit(view(job, output), 202 if created else 200, headers=api_headers())
 
 
+def api_audio():
+    """A video's link starts the job for its audio. Anything else is search text: nothing starts, and the matches are
+    listed for the caller to choose from."""
+    if not audio_offered():
+        return api_error(404, "This service does not fetch audio.")
+    q = param("q")
+    if not q:
+        return api_error(400, "Provide q=<video link or search text>.")
+    video = custom_stems.youtube_id(q)
+    if video:
+        job, created = create_audio_job(video, force=param("force") in ("1", "true"))
+        return emit(view(job), 202 if created else 200, headers=api_headers())
+    if re.match(r"(?i)https?://", q):
+        return api_error(400, "That is not a YouTube video link.")
+    try:
+        matches = search_videos(q)
+    except RuntimeError as e:
+        return api_error(502, f"Search failed: {e}")
+    if not matches:
+        return api_error(400, f"No video matches \"{q}\".")
+    emit({"error": "Search text matched these videos; nothing was started. Send the chosen video's url as q=<url>.",
+          "query": q, "matches": matches}, 409, headers=api_headers())
+
+
 def api_search():
     q = param("q")
     if not q:
@@ -1367,7 +1455,7 @@ def api_file():
         return api_error(410, "The files of this job were deleted; start the song again")
     names = offered_files(job)
     name = param("name") or next(iter(names), "")
-    if output != DEFAULT_OUTPUT and not param("name"):
+    if output != DEFAULT_OUTPUT and not param("name") and not is_audio(job):
         marker = next(marker for level, _, _, marker in LEVELS if level == OUTPUTS[output][0])
         name = next((n for n in names if n.endswith(marker)), None)
         if not name:
@@ -1382,7 +1470,7 @@ def api_file():
 
 def send_file(path):
     ascii_name = re.sub(r'[^A-Za-z0-9._ -]', "_", path.name)
-    emit(path, 200, "application/octet-stream", api_headers() + [
+    emit(path, 200, "audio/mp4" if path.suffix == ".m4a" else "application/octet-stream", api_headers() + [
         f"Content-Disposition: attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(path.name)}"])
 
 
@@ -1398,6 +1486,7 @@ def opensearch():
     esc_attr = lambda s: html.escape(s, quote=True)
     page_url = public_url("/get?q={searchTerms}")
     api_url = public_url("/api/get?q={searchTerms}&first=1")
+    audio_url = public_url("/api/audio?q={searchTerms}")
     body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
             '<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">\n'
             '  <ShortName>Guitar Pro sync</ShortName>\n'
@@ -1405,6 +1494,7 @@ def opensearch():
             '  <InputEncoding>UTF-8</InputEncoding>\n'
             f'  <Url type="text/html" method="get" template="{esc_attr(page_url)}"/>\n'
             f'  <Url type="application/json" method="get" template="{esc_attr(api_url)}"/>\n'
+            + (f'  <Url type="audio/mp4" method="get" template="{esc_attr(audio_url)}"/>\n' if audio_offered() else "") +
             '</OpenSearchDescription>\n')
     emit(body, headers=api_headers(), ctype="application/opensearchdescription+xml")
 
@@ -1593,15 +1683,15 @@ def upstream_release():
 
 
 def integration_url(path):
-    """An address for another app to call with its search text in place of `$s`. It carries the access token, if one is set."""
+    """An address for another app to call with its search text in place of `%s`. It carries the access token, if one is set."""
     return public_url(path) + (f"&token={quote(AUTH_TOKEN, safe='')}" if AUTH_TOKEN else "")
 
 
 def integration_dialog():
     """The footer's "Integrations" modal: the addresses to give to another app."""
-    headless = "/api/get?q=$s&first=1"
+    headless = "/api/get?q=%s&first=1"
     entries = [  # (id, name, path, what it does, [(label, path)] to choose the file from)
-        ("url-web", "Web UI", "/get?q=$s",
+        ("url-web", "Web UI", "/get?q=%s",
          "Opens this service in the browser. Search text lists the results to pick from; a song ID or URL starts its job. "
          "The finished job has the file to download." if ONLY_LEVEL else
          "The finished job lists each file it made, for you to choose.", None),
@@ -1612,6 +1702,11 @@ def integration_dialog():
          None if ONLY_LEVEL else
          [("Highest level available", headless)] + [(label, f"{headless}&output={value}") for value, (_, label) in OUTPUTS.items()]),
     ]
+    if audio_offered():
+        entries.append(("url-audio", "Audio", "/api/audio?q=%s",
+                        "A video link starts a job for that video&rsquo;s audio, as an .m4a. Search text returns the matches "
+                        "to choose from. MajesticTab finds this address by itself once you add either address above to its "
+                        "search providers.", None))
     rows = ""
     for key, name, path, note, choices in entries:
         select = ""
@@ -1623,7 +1718,7 @@ def integration_dialog():
                  f'<button type="button" class="btn alt" data-copy-from="{key}">Copy</button></div></div>')
     token = " They contain your access token." if AUTH_TOKEN else ""
     return ('<dialog id="urls" aria-labelledby="urls-title"><h2 id="urls-title">Integrations</h2>'
-            f'<p class="meta">Replace <code>$s</code> with the search text.{token}</p>'
+            f'<p class="meta">Replace <code>%s</code> with the search text.{token}</p>'
             f'<div class="files">{rows}</div><form method="dialog"><button class="btn alt small">Close</button></form></dialog>')
 
 
@@ -1827,7 +1922,7 @@ def footer_link(dialog, label):
     return f'<button type="button" class="linkish" data-dialog="{dialog}" aria-haspopup="dialog">{label}</button>'
 
 
-def page(title, body, refresh=0, status=200):
+def page(title, body, refresh=0, status=200, headers=()):
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     updates = DESKTOP or on_android.ENABLED
 
@@ -1836,7 +1931,7 @@ def page(title, body, refresh=0, status=200):
     emit(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>{meta}
 {THEME_HEAD}<style>{CSS}</style></head><body><main>{THEME_BAR}{body}<footer class="foot">{app_link("settings", "Settings")}{footer_link("urls", "Integrations")}{app_link("updates", "Updates", on_android.ENABLED)}{footer_link("oss", "Open source")}</footer>{integration_dialog()}{settings_dialog() if DESKTOP else ""}{updates_dialog() if updates else ""}{open_source_dialog()}</main>{THEME_JS}{DIALOG_JS}{MENU_JS}{DESKTOP_JS + SETTINGS_JS if DESKTOP else ""}{UPDATES_JS if updates else ""}</body></html>""",
-         status, "text/html; charset=utf-8", ["Cache-Control: no-store"])
+         status, "text/html; charset=utf-8", ["Cache-Control: no-store", *headers])
 
 
 def shown_status(job):
@@ -1868,6 +1963,11 @@ timer=setTimeout(poll,2000)})()</script>"""
 
 
 PAGE_SIZE = 10   # songs on each page of the front page's Recent list
+
+
+def title_of(job, v):
+    """What a job is called on the pages."""
+    return v["name"] or (f"Audio of {job['video']}" if is_audio(job) else "Song " + job["song"])
 
 
 def page_param():
@@ -1908,7 +2008,7 @@ def index():
     pages = max((len(jobs) + PAGE_SIZE - 1) // PAGE_SIZE, 1)
     number = min(page_param(), pages)   # a page that deletes have emptied shows the last one
     rows = "".join(
-        f'<li><span><a href="/job?id={esc(j["id"])}">{esc(view(j)["name"] or "Song " + j["song"])}</a>'
+        f'<li><span><a href="/job?id={esc(j["id"])}">{esc(title_of(j, view(j)))}</a>'
         f'{" <span class=meta>Level 1</span>" if j.get("lite") and not ONLY_LEVEL else ""}</span>'
         f'<span class="row-end">{pill(shown_status(j))} <span class="meta">{esc(fmt_duration(view(j)["duration_seconds"]))}</span>'
         f'{"" if j["status"] in ("queued", "running") else delete_button(j["id"], hidden=True, from_page=number)}</span></li>'
@@ -1932,7 +2032,7 @@ def index():
 {stems_note}<form method="post" action="/get" id="search">
 <input name="song" placeholder="Song ID, URL or search (artist + title)" required autofocus autocomplete="off">
 <button>Download</button></form>
-<div id="recent">{recent}</div>{RECENT_JS}""")
+<div id="recent">{recent}</div>{RECENT_JS}""", headers=CORS)   # a browser app reads the Link header here
 
 
 def results_page(query, lite=False):
@@ -1951,6 +2051,10 @@ def results_page(query, lite=False):
 
 def start():
     """The form's POST, or a link (`/get?q=<song id, URL or search text>`). The web page makes everything that applies by default."""
+    video = param("audio")   # the Retry button of an audio job
+    if video and audio_offered() and ID_RE.match(f"v{video}"):
+        job, _ = create_audio_job(video)
+        return emit("", 303, "text/plain", [f"Location: /job?id={job['id']}"])
     raw = param("song") or param("q")
     if raw and not normalize_song(raw):
         return results_page(raw, param("lite") == "1" or param("output") == "lite")
@@ -2012,7 +2116,8 @@ def stop_button(job):
 def retry_button(job):
     """A failed job's Retry: the form's POST for the same song, which starts a new job (a failed one is never reused) and removes
     this one."""
-    return (f'<form method="post" action="/get" style="margin:0"><input type="hidden" name="song" value="{esc(job["song"])}">'
+    field, value = ("audio", job["video"]) if is_audio(job) else ("song", job["song"])
+    return (f'<form method="post" action="/get" style="margin:0"><input type="hidden" name="{field}" value="{esc(value)}">'
             f'<input type="hidden" name="retry" value="{esc(job["id"])}">'
             + ('<input type="hidden" name="lite" value="1">' if job.get("lite") else "")
             + ('<input type="hidden" name="no_stems" value="1">' if job.get("no_stems") else "") +
@@ -2052,7 +2157,7 @@ def job_page():
         return page("Not found", '<p class="err">No such job.</p><p><a href="/">Back</a></p>', status=404)
     v = view(job)
     active = v["status"] in ("queued", "running")
-    parts = ['<p class="back"><a href="/">&larr; All jobs</a></p>', f'<h1>{esc(v["name"] or "Song " + v["song"])}</h1>',
+    parts = ['<p class="back"><a href="/">&larr; All jobs</a></p>', f'<h1>{esc(title_of(job, v))}</h1>',
              f'<p class="meta-row">{pill(shown_status(v))}']
     if v["status"] == "running":
         parts.append(f'<span>step {v["step"]} of {v["steps"]}</span>')
@@ -2071,6 +2176,11 @@ def job_page():
         parts.append(f'<progress max="{v["steps"]}" value="{v["step"]}"></progress>')
     if v["status"] == "done" and v.get("purged"):
         parts.append('<p class="warn">The files were deleted to free space. Start the song again to get them.</p>')
+    elif v["status"] == "done" and is_audio(job):
+        parts.append(f'<h2>Files</h2><div class="files"><div class="file"><div class="info"><h3>M4A<span class="kind">'
+                     f'{file_size(job["id"], v.get("file", "")).removeprefix(" &middot; ")}</span></h3>'
+                     f'<p class="meta">The video&rsquo;s audio</p></div>'
+                     f'<a class="btn" href="{esc(v.get("file_url", ""))}">Download</a></div></div>')
     elif v["status"] == "done":
         # Level 1 to 6. The best file's button is filled (custom stems if there are any), as is Open in when it is set.
         outputs = list(v["outputs"])
@@ -2154,7 +2264,7 @@ live.dataset.active=n.dataset.active;
 if(done)return}}
 setTimeout(poll,3000)}).catch(function(){setTimeout(poll,3000)})}
 setTimeout(poll,3000)})();</script>"""
-    page(v["name"] or f"Song {v['song']}", body)
+    page(title_of(job, v), body)
 
 
 # Lists the chosen files, each with the instrument its name tells, for the person to set or change. On submit it sends the
@@ -2251,7 +2361,7 @@ COMMANDS = {
     "custom": custom_page, "custom-start": custom_start_page, "api-stem-upload": api_stem_upload,
     "api-custom-stems": api_custom_stems,
     "index": index, "start": start, "job": job_page, "stop": stop_page, "delete": delete_page, "make": make_page, "delete-all": delete_all_page, "api-delete": api_delete, "api-stop": api_stop, "api-retry-stems": api_retry_stems, "api-make": api_make,
-    "api-create": api_create, "api-list": api_list, "api-job": api_job, "api-file": api_file, "api-search": api_search,
+    "api-create": api_create, "api-audio": api_audio, "api-list": api_list, "api-job": api_job, "api-file": api_file, "api-search": api_search,
     "health": health, "openapi": openapi, "opensearch": opensearch,
 }
 OPEN_COMMANDS = ("health", "openapi", "opensearch")   # need no token (health says less without one)

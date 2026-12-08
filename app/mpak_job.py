@@ -54,6 +54,7 @@ from levels import MAX_LEVEL  # noqa: E402
 
 STEPS = 4
 LITE_STEPS = 2
+AUDIO_STEPS = 2
 
 
 def step(n, text, steps=STEPS):
@@ -694,6 +695,30 @@ def custom_job(request_path):
     print("\nDone!")
 
 
+def audio_job(video_id):
+    """`--audio`: a video's own audio as one AAC .m4a, copied as it is (steps: 1 download, 2 the file)."""
+    import youtube_audio
+    work = Path("work")
+    work.mkdir(exist_ok=True)
+    step(1, "Downloading the audio...", AUDIO_STEPS)
+    raw = work / "source.m4a"
+    try:
+        download_audio(youtube_audio, video_id, raw)
+    except Exception as e:
+        sys.exit(f"ERROR: Audio download failed: {e}")
+    release_lock()
+    step(2, "Saving the file...", AUDIO_STEPS)
+    out = Path(youtube_audio.file_name(video_id))
+    try:
+        ffmpeg(*read_args(raw), "-c", "copy", "-movflags", "+faststart", str(out.resolve()))
+    except RuntimeError as e:
+        out.unlink(missing_ok=True)
+        sys.exit(f"ERROR: {e}")
+    shutil.rmtree(work, ignore_errors=True)
+    print(f"Saved: {out}")
+    print("\nDone!")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--custom-stems", metavar="REQUEST", help="make a pack with the stems that this request file lists")
@@ -701,6 +726,7 @@ def main():
     ap.add_argument("--resume", action="store_true", help="run the separation and packing again from the kept files")
     ap.add_argument("--lite", action="store_true", help="make only the lite pack: tab and YouTube sync, no audio")
     ap.add_argument("--no-stems", action="store_true", help="do not separate stems")
+    ap.add_argument("--audio", action="store_true", help="--song is v<video id>: fetch that video's audio")
     args = ap.parse_args()
     deadline = float(os.environ["GPSYNC_DEADLINE"]) if os.environ.get("GPSYNC_DEADLINE") else None
     if args.custom_stems:
@@ -709,6 +735,8 @@ def main():
         return resume_stems(deadline)
     if not args.song:
         ap.error("--song is required")
+    if args.audio:
+        return audio_job(args.song[1:])
     song_id = int(args.song)
     if args.lite or MAX_LEVEL == levels.LITE:
         return lite_job(song_id)

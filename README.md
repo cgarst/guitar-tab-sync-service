@@ -164,6 +164,7 @@ address and token from **Integrations**. For Docker, add `token=<token>` to each
 | `GET` | `/api/search?q=<text>` | Search for songs. |
 | `POST` | `/api/jobs` | Start a job. |
 | `GET` | `/api/get?q=<text>` | Start a job with a plain GET. |
+| `GET` | `/api/audio?q=<link or text>` | Get a video's audio as an `.m4a`. |
 | `GET` | `/api/jobs` | List recent jobs. |
 | `GET` | `/api/job?id=<id>` | Get job status. Add `log=1` for the log. |
 | `POST` | `/api/job/stop?id=<id>` | Stop a queued or running job and delete the files it made. |
@@ -182,6 +183,9 @@ send the `song` ID you want, or add `first=1` to take the first match. To rerun 
 `output=band` (3), `output=gp` (2), or `output=lite` (1). If the job couldn't make that file, it reports `failed` with the reason. When you start a job,
 `output=lite` also makes it a Level 1 download, which fetches no audio.
 
+`/api/audio` takes a YouTube video link or search text. A link starts a job whose file is the video's audio. Search text
+returns `409` with a list of matches; send the `url` you want as `q`. Playlists and live streams are not supported.
+
 ```sh
 curl -X POST -d song=23063 localhost:8080/api/jobs
 curl localhost:8080/api/job?id=23063-ab12cd
@@ -192,13 +196,16 @@ curl -OJ localhost:8080/api/job/file?id=23063-ab12cd
 
 In [MajesticTab](https://github.com/cgarst/majestictab), go to **Settings**, then **Search providers**, and add one of
 these addresses. Replace `<address>` with the service address, such as `http://localhost:8080`. If you use a token,
-append `&token=$token`.
+append `&token=<token>` with your token in it. The token then syncs and is backed up with your search providers.
 
-- **Automatic:** `<address>/api/get?q=$s`. In **Tools**, open **Fill in missing tabs** and select **Search**. To take the
+- **Automatic:** `<address>/api/get?q=%s`. In **Tools**, open **Fill in missing tabs** and select **Search**. To take the
   first match without being asked, append `&first=1`.
-- **Review each song:** `<address>/get?q=$s`. In **Tools**, open **Fill in missing tabs**, select the arrow beside
+- **Review each song:** `<address>/get?q=%s`. In **Tools**, open **Fill in missing tabs**, select the arrow beside
   **Search**, and choose this provider. When the job finishes, select **Open in MajesticTab** (requires
   `OPEN_LINK_TEMPLATE` and `OPEN_LINK_LABEL`; see the [`.env` example](#run-with-docker)).
+
+Either address also lets MajesticTab get a song's audio from this service, from the tab's **Sound** menu. There is
+nothing else to add.
 
 ## Develop
 
