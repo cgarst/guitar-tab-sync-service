@@ -1,21 +1,21 @@
 {
-  "version": "0.1.0-alpha.23",
-  "pub_date": "2026-12-05T23:31:18Z",
+  "version": "0.1.0-alpha.24",
+  "pub_date": "2026-12-08T03:15:31Z",
   "notes": "",
   "retired": false,
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/cgarst/guitar-tab-sync-service/releases/download/v0.1.0-alpha.23/Tab.Sync_0.1.0-alpha.23_aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNVltU2o4U1U3dDJ2S3g5NWhUOUM0d2t3cWlSNzYxMGxrc3ZBdmVBYXFuZU9Ra3hVWVpWMXdhZFpjTjd4eEhFeEFvdHdwNWk2Z3JNRmRYekNPWjdBNGI2VkdjcFRXU0FBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTEzMzE4CWZpbGU6VGFiIFN5bmMuYXBwLnRhci5negl2ZXJzaW9uOjAuMS4wLWFscGhhLjIzCjhTZ1RzQUIzMlJiWFRSYTFIa01LaGdwaGtFY3BKUFNxdHViMlgwWHpWR01pNG1nR1didHJ1eUl6NEdNSisrSTgvRitXMndBT1N5Z0hGeXFKWXVkSkJ3PT0K"
+      "url": "https://github.com/cgarst/guitar-tab-sync-service/releases/download/v0.1.0-alpha.24/Tab.Sync_0.1.0-alpha.24_aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNVltU2o4U1U3dDRnUW84MmRVb0lZMkhlREIvSy9Fa1d5bGpUV3Y5U0ZoL3JSc3QvcnVXNk9ISHVSTUJMeUR2Q0tPSEJ5ckprQzFCRk5nN0JTUVVFVFZmMWxLV2ZCbVFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Njk5NTE4CWZpbGU6VGFiIFN5bmMuYXBwLnRhci5negl2ZXJzaW9uOjAuMS4wLWFscGhhLjI0Cmp5OW9UbG9Kc2Q4Vi9LWUlQUXk2d0pYbE5HQUNKbUNkQTJ0MHRhcVFxWjNaNGx4SkdHWVZINXcwTWlqMFJjOTlzUVF1TE5uZVhneStLRmpYUzBYTkJnPT0K"
     },
     "windows-x86_64": {
-      "url": "https://github.com/cgarst/guitar-tab-sync-service/releases/download/v0.1.0-alpha.23/Tab.Sync_0.1.0-alpha.23_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNVltU2o4U1U3dDRKNlY3TTB1SUpPU2dLN3FUd2gzTFcwMm9RejJ1SEdnRDl1SkR1WjFaSVFsSmRaQ2tIMkVNbWVlczBybTYzbVJPanM4dDZ4TGhEd3pSdXl4R3lZb0E0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTEzMzA0CWZpbGU6VGFiIFN5bmNfMC4xLjAtYWxwaGEuMjNfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMS4wLWFscGhhLjIzCmRmSUo2UXNObCtRR205NWxVZ09iRitiQk1JYThoeG1IWC8wMmt5VDlEOEpUd29NUG1ZVlpkZ0JuQmNOcU9XTlN1WGxSODdQM1EzamJBakRrUjJoMEFRPT0K"
+      "url": "https://github.com/cgarst/guitar-tab-sync-service/releases/download/v0.1.0-alpha.24/Tab.Sync_0.1.0-alpha.24_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNVltU2o4U1U3dDh4UTFsd2dzWXVBS2FBOGJIUml5T0Iyd3FpNmQ1UXFZczJHRXVwRFFQL1VtZlVQd1ovZDJoTU9KVlMzdUJYUUV4V3VxZHdRenJzMUZXSUhLZTRPdWdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Njk5NTE3CWZpbGU6VGFiIFN5bmNfMC4xLjAtYWxwaGEuMjRfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMS4wLWFscGhhLjI0CjhqdS9uRGpsVVgxa3h1dXMxSk92cDFmODRFYjlrTm1HRUJCM3h2TFNwdDU4ajNQWUorWEhpVWRDOEpaSFF0YXpONlUxU0h1cldnK0N4OWJtYlhpUUJRPT0K"
     }
   },
   "android": {
-    "url": "https://github.com/cgarst/guitar-tab-sync-service/releases/download/v0.1.0-alpha.23/Tab.Sync_0.1.0-alpha.23_android-arm64.apk",
-    "sha256": "33102db712061fee5a9369f0f7c8bc033ca7350733bff7e64a6dfc865d05b11d",
-    "version_code": 23
+    "url": "https://github.com/cgarst/guitar-tab-sync-service/releases/download/v0.1.0-alpha.24/Tab.Sync_0.1.0-alpha.24_android-arm64.apk",
+    "sha256": "9da19213571ba56486fe7a5a4b5f96b30e5f4d6753ba79fddbb5d976c9974b3f",
+    "version_code": 24
   }
 }
