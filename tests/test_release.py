@@ -29,6 +29,21 @@ class Versions(unittest.TestCase):
         self.assertEqual(release.new_version("0.1.0", "stable", 20, {"alpha": "0.2.0-alpha.19"}), "0.1.0")
 
 
+class LocalVersions(unittest.TestCase):
+    def test_a_local_build_moves_to_the_next_release(self):
+        version = release.local_version("0.1.0", {"alpha": "0.1.0-alpha.26"})
+        self.assertEqual(version, "0.1.0-alpha.26.local")
+        self.assertEqual(android_update.channel_of(version), "alpha")
+        order = android_update.order
+        self.assertLess(order("0.1.0-alpha.26"), order(version))
+        for newer in ("0.1.0-alpha.27", "0.1.0-beta.1", "0.1.0"):
+            self.assertLess(order(version), order(newer))
+
+    def test_a_base_with_no_alpha_yet_starts_before_its_first(self):
+        for published in ({}, {"alpha": "0.1.0-alpha.26"}):
+            self.assertEqual(release.local_version("0.2.0", published), "0.2.0-alpha.0.local")
+
+
 class Manifest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

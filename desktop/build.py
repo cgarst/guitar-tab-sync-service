@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Build the installer from the assembled runtime: `python3 desktop/build.py [--version X.Y.Z]`.
 
+Without --version the build is X.Y.Z-alpha.N.local, where X.Y.Z is the version in src-tauri/tauri.conf.json and N is the
+latest published alpha's number, so the installed app updates to the next release.
+
 With an updater signing key (TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH, and
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD, in the environment or desktop/.env) the build also makes what installed apps update
 from: on macOS an .app.tar.gz, on Windows the installer itself, each with a .sig.
@@ -22,6 +25,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import release
 
 HERE = Path(__file__).resolve().parent
 RUNTIME = HERE / "src-tauri" / "runtime"
@@ -59,6 +64,16 @@ def sign_runtime(identity):
         subprocess.run([*cmd, str(p)], check=True, capture_output=True)
 
 
+def local_version():
+    base = json.loads((HERE / "src-tauri" / "tauri.conf.json").read_text())["version"]
+    try:
+        published = release.published_versions()
+    except (OSError, ValueError) as e:
+        print(f"WARNING: could not read the published versions ({e}), so the app will offer the latest alpha", flush=True)
+        published = {}
+    return release.local_version(base, published)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version")
@@ -68,9 +83,8 @@ def main():
     mac = platform.system() == "Darwin"
     load_env()
     config, env, notarize = {"bundle": {}}, dict(os.environ), None
-    if args.version:
-        config["version"] = args.version
-    version = args.version or json.loads((HERE / "src-tauri" / "tauri.conf.json").read_text())["version"]
+    version = config["version"] = args.version or local_version()
+    print(f"building version {version}", flush=True)
     key_file = env.pop("TAURI_SIGNING_PRIVATE_KEY_PATH", "")
     if key_file and not env.get("TAURI_SIGNING_PRIVATE_KEY"):
         env["TAURI_SIGNING_PRIVATE_KEY"] = Path(key_file).expanduser().read_text().strip()
