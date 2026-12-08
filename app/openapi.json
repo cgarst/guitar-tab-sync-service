@@ -855,6 +855,17 @@
               "type": "string",
               "description": "One stem on each line: a YouTube address or `upload:<id>`, optionally started with the instrument, as in `guitar: https://youtu.be/<id>`."
             }
+          },
+          {
+            "name": "match_volumes",
+            "in": "query",
+            "required": false,
+            "description": "May be sent in a form body instead.",
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "description": "Set the stems' volumes to the balance of the song. Stems are only turned down."
+            }
           }
         ],
         "requestBody": {
@@ -867,6 +878,11 @@
                   "stems": {
                     "type": "string",
                     "description": "One stem on each line: a YouTube address or `upload:<id>`, optionally started with the instrument, as in `guitar: https://youtu.be/<id>`."
+                  },
+                  "match_volumes": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Set the stems' volumes to the balance of the song. Stems are only turned down."
                   }
                 }
               }

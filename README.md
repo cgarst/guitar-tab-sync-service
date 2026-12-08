@@ -84,6 +84,10 @@ choose audio files, or both, and select **Add stems**. The job makes `<name> (cu
 - **The pack** holds the tab and your stems, on their own timeline with the sync moved to match. The stems are AAC
   `.m4a` files at 192 kbit/s; an AAC `.m4a` that needs no change is copied as it is. It has no full mix and
   no YouTube video, so a part you supply no stem for is not heard.
+- **Volumes** are set to the balance of the full band audio: stems are only turned down, so nothing clips, and the pack
+  may play quieter than the full mix. The job lists each change. Volumes are left as they are if the stems don't add up
+  to the song, for example when an instrument is missing. To keep your files' own volumes, clear **Match stem volumes
+  to the song** before you select **Add stems**.
 - Adding stems again replaces the pack. A different performance or edit of the song is refused.
 
 ## Run with Docker

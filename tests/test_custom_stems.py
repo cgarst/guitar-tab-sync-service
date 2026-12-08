@@ -120,6 +120,38 @@ class StartShift(unittest.TestCase):
             self.assertLess(first + pad, 0.001, first)
 
 
+@unittest.skipUnless(np is not None, "needs NumPy")
+class Balance(unittest.TestCase):
+    def setUp(self):
+        import align, balance  # noqa: E401
+        self.balance, rate = balance, align.ANALYSIS_RATE
+        random = np.random.default_rng(1)
+        self.parts = []
+        for low, high, beat in ((60, 250, 0.5), (200, 1200, 0.7), (900, 3500, 1.1)):
+            spectrum = np.fft.rfft(random.standard_normal(rate * 90))
+            hz = np.fft.rfftfreq(rate * 90, 1 / rate)
+            spectrum[(hz < low) | (hz > high)] = 0
+            hits = np.exp(-6 * (np.arange(rate * 90) / rate % beat))
+            part = np.fft.irfft(spectrum) * hits
+            self.parts.append((0.1 * part / part.std()).astype(np.float32))
+
+    def mix(self, *db):
+        return sum(part * 10 ** (d / 20) for part, d in zip(self.parts, db))
+
+    def test_stems_are_turned_down_to_the_balance_of_the_mix(self):
+        found = self.balance.levels(self.mix(0, -6, -10), self.parts, lambda t: t)
+        for got, want in zip(self.balance.changes(found), (0, -6, -10)):
+            self.assertAlmostEqual(got, want, delta=1.0)
+
+    def test_stems_that_do_not_add_up_to_the_song_are_left_alone(self):
+        self.assertIsNone(self.balance.levels(self.mix(0, 0, 0), self.parts[:2], lambda t: t))
+
+    def test_changes(self):
+        self.assertEqual(self.balance.changes([3.0, 3.4, 2.8]), [0.0, 0.0, 0.0], "close enough already")
+        self.assertEqual(self.balance.changes([10.0, None, 4.0, 2.0]), [0.0, -6.0, -6.0, -8.0])
+        self.assertEqual(self.balance.changes([5.0, None]), [0.0, 0.0], "too few to compare")
+
+
 @unittest.skipUnless(np is not None and ffmpeg_makes_mp3(), "needs NumPy and ffmpeg with libmp3lame")
 class EndToEnd(unittest.TestCase):
     @classmethod
@@ -189,8 +221,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(status, 201, body)
         return json.loads(body)["upload"]
 
-    def add(self, job_id, lines):
-        form = urlencode({"stems": "\n".join(lines)}).encode()
+    def add(self, job_id, lines, **options):
+        form = urlencode({"stems": "\n".join(lines), **options}).encode()
         request = urllib.request.Request(f"{self.base}/api/job/custom-stems?id={job_id}", data=form,
                                          headers={"Content-Type": "application/x-www-form-urlencoded"})
         with urllib.request.urlopen(request, timeout=30) as r:
@@ -255,6 +287,31 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("Guitar: 3", job["log"])   # it was early by about 35 ms, and was moved
         from test_mpak import MpakJob
         MpakJob.validate_against_spec(self, pack)
+
+    def test_a_loud_stem_is_turned_down_to_its_level_in_the_song(self):
+        out = self.done_job("8-aaaaaa", LEAD)
+        files = {**self.parts, "bass": 2 * self.parts["bass"]}
+        job = self.add("8-aaaaaa", [self.upload("8-aaaaaa", f"{name}.flac", files[name]) for name in NAMES])
+        self.assertNotIn("custom_stems_error", job, job["log"])
+        self.assertIn("Stem volumes, to match the song", job["log"])
+        pack = out / job["custom_stems"]["name"]
+        for name in ("drums", "bass"):
+            got = self.stem_audio(pack, f"audio/stem-{name}.m4a")
+            ratio = np.std(got) / np.std(from_(self.parts[name], CUT))
+            self.assertAlmostEqual(20 * np.log10(ratio), 0.0, delta=1.0, msg=f"{name}\n{job['log']}")
+
+    def test_volumes_are_kept_when_not_matching(self):
+        out = self.done_job("9-aaaaaa", LEAD)
+        files = {**self.parts, "bass": 2 * self.parts["bass"]}
+        lines = [self.upload("9-aaaaaa", f"{name}.flac", files[name]) for name in NAMES]
+        job = self.add("9-aaaaaa", lines, match_volumes="false")
+        self.assertNotIn("custom_stems_error", job, job["log"])
+        self.assertIn("Stem volumes: unchanged, as asked", job["log"])
+        got = self.stem_audio(out / job["custom_stems"]["name"], "audio/stem-bass.m4a")
+        ratio = np.std(got) / np.std(from_(self.parts["bass"], CUT))
+        self.assertAlmostEqual(20 * np.log10(ratio), 6.0, delta=1.0, msg=job["log"])
+        status, page = self.call("/custom", id="9-aaaaaa")
+        self.assertIn(b'name="match_volumes" value="true" checked', page)
 
     def test_a_stem_that_drifts_out_of_step_part_way_is_moved_in_stretches(self):
         out = self.done_job("6-aaaaaa", LEAD)

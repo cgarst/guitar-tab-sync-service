@@ -1106,9 +1106,9 @@ def remove_old_uploads(root, age=24 * 3600):
             pass
 
 
-def add_custom_stems(job_id, text):
-    """Start making a pack with the stems that `text` lists (custom_stems.parse_request). Returns an error message, or None
-    when it started. A pack made this way before is replaced once the new one is ready."""
+def add_custom_stems(job_id, text, match_volumes=True):
+    """Start making a pack with the stems that `text` lists (custom_stems.parse_request), their volumes set to the balance
+    of the song when `match_volumes`. Returns an error message, or None when it started. A pack made this way before is replaced once the new one is ready."""
     try:
         wanted = custom_stems.parse_request(text)
     except custom_stems.RequestError as e:
@@ -1125,7 +1125,7 @@ def add_custom_stems(job_id, text):
                 if not path:
                     return "An uploaded file is no longer there; send it again."
                 stem.update(path=str(path.resolve()), name=path.name)
-        request = {"pack": str(full_band_pack(job).resolve()), "stems": wanted}
+        request = {"pack": str(full_band_pack(job).resolve()), "stems": wanted, "match_volumes": match_volumes}
         (d / CUSTOM_REQUEST).write_text(json.dumps(request), encoding="utf-8")
         (d / STOP).unlink(missing_ok=True)
         job.pop("custom_error", None)
@@ -1348,7 +1348,7 @@ def api_custom_stems():
         custom_stems.parse_request(param("stems"))
     except custom_stems.RequestError as e:
         return api_error(400, str(e))
-    err = add_custom_stems(param("id"), param("stems"))
+    err = add_custom_stems(param("id"), param("stems"), param("match_volumes").lower() not in ("false", "0"))
     if err:
         return api_error(404 if err == "No such job" else 409, err)
     emit(view(read_job(param("id"))), 202, headers=api_headers())
@@ -1524,6 +1524,7 @@ progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin:20px 0 0}
 .actions.end{margin-top:12px}.actions.end .btn.danger{margin-left:-12px}
 form.stack{flex-direction:column;align-items:stretch}form.stack input,form.stack textarea,main>form.stack input{flex:none}
+form.stack .check{display:flex;align-items:center;gap:10px}form.stack .check input{width:16px;height:16px;min-height:0;margin:0;padding:0}
 textarea{padding:10px 12px;font:.875rem/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);resize:vertical}
 .warn{color:var(--mute)}.err{color:var(--err);font-weight:500}
 pre{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:12px;
@@ -2203,7 +2204,7 @@ def song_words(job):
         return []
 
 
-def custom_form(job, text="", error=None, status=200):
+def custom_form(job, text="", error=None, status=200, match_volumes=True):
     v = view(job)
     rules = {"words": custom_stems.WORDS, "labels": custom_stems.LABELS, "song": song_words(job)}
     body = (f'<p class="back"><a href="/job?id={esc(job["id"])}">&larr; Back to the song</a></p>'
@@ -2220,6 +2221,8 @@ def custom_form(job, text="", error=None, status=200):
             'start the line with it, as in <code>guitar: https://youtu.be/&hellip;</code>. For a file, choose it above. '
             'Kick, snare, tom and cymbal stems are mixed into one drum stem. All the stems must start together, as the '
             'parts of one recording do.</p>'
+            '<label class="check"><input type="checkbox" name="match_volumes" value="true"'
+            f'{" checked" if match_volumes else ""}> Match stem volumes to the song</label>'
             '<button>Add stems</button><p class="meta" id="say" role="status"></p></form>' + CUSTOM_JS)
     page("Custom stems", body, status=status)
 
@@ -2237,9 +2240,10 @@ def custom_start_page():
     job = read_job(param("id"))
     if no_custom(job):
         return custom_page()
-    err = add_custom_stems(job["id"], param("stems"))
+    match_volumes = param("match_volumes") == "true"   # a box that is not ticked is not sent
+    err = add_custom_stems(job["id"], param("stems"), match_volumes)
     if err:
-        return custom_form(job, param("stems"), err, 400)
+        return custom_form(job, param("stems"), err, 400, match_volumes)
     emit("", 303, "text/plain", [f"Location: /job?id={job['id']}"])
 
 
