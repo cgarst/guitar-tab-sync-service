@@ -1334,8 +1334,8 @@ def api_create():
 
 
 def api_audio():
-    """A video's link starts the job for its audio. Anything else is search text: nothing starts, and the matches are
-    listed for the caller to choose from."""
+    """A video's link starts the job for its audio. Search text starts nothing unless `first=1` is sent: then the
+    best match is started, otherwise the matches are listed for the caller to choose from."""
     if not audio_offered():
         return api_error(404, "This service does not fetch audio.")
     q = param("q")
@@ -1353,7 +1353,15 @@ def api_audio():
         return api_error(502, f"Search failed: {e}")
     if not matches:
         return api_error(400, f"No video matches \"{q}\".")
-    emit({"error": "Search text matched these videos; nothing was started. Send the chosen video's url as q=<url>.",
+    if param("first") in ("1", "true"):
+        import youtube_audio
+        picked = youtube_audio.best_match(matches, q)
+        video = custom_stems.youtube_id(picked["url"]) if picked else None
+        if video:
+            job, created = create_audio_job(video, force=param("force") in ("1", "true"))
+            return emit(view(job), 202 if created else 200, headers=api_headers())
+    emit({"error": "Search text matched these videos; nothing was started. Send the chosen video's url as q=<url>, "
+                   "or repeat the request with first=1 to take the best result.",
           "query": q, "matches": matches}, 409, headers=api_headers())
 
 

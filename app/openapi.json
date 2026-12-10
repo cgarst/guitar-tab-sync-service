@@ -127,7 +127,7 @@
       "get": {
         "operationId": "fetchAudio",
         "summary": "Get a video's audio",
-        "description": "`q` is a YouTube video link or search text. A link starts a job whose file is that video's audio, one AAC `.m4a`. Search text starts nothing and answers `409` with the matches. Asking for the same video again returns the existing job. Not for playlists or live streams.",
+        "description": "`q` is a YouTube video link or search text. A link starts a job whose file is that video's audio, one AAC `.m4a`. Search text starts nothing unless `first=1` is sent: it answers `409` with the matches. Asking for the same video again returns the existing job. Not for playlists or live streams.",
         "x-async-job": {
           "statusLink": "status",
           "resultLink": "file",
@@ -163,6 +163,9 @@
               "type": "string"
             },
             "description": "A video link, or search text such as an artist and title."
+          },
+          {
+            "$ref": "#/components/parameters/First"
           },
           {
             "$ref": "#/components/parameters/Force"

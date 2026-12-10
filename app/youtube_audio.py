@@ -12,7 +12,48 @@ import sys
 
 SEARCH_SIZE = 8
 LIVE = ("is_live", "is_upcoming", "post_live")
+AVOID = (
+    "cover", "lesson", "tutorial", "reaction", "live", "acoustic", "remix", "mashup",
+    "nightcore", "slowed", "reverb", "karaoke", "instrumental", "tribute", "parody",
+    "backing", "no guitar", "no guitars",
+)
 titles = {}   # video ID -> title, as the last download saw it
+
+
+def _fold(text):
+    return " ".join(re.sub(r"[^\w]+", " ", (text or "").lower().replace("&", " and ")).split())
+
+
+def best_match(matches, query=""):
+    """Pick the best studio audio match from `search` results for `first=1`, preferring Topic / Official Audio and
+    avoiding covers, live versions, lessons, and backing tracks unless those words appear in `query`."""
+    if not matches:
+        return None
+    q_folded = _fold(query)
+    q_words = set(q_folded.split())
+
+    def score(m):
+        title = m.get("title") or ""
+        channel = m.get("channel") or ""
+        t_folded = _fold(title)
+        c_folded = _fold(channel)
+        avoid_hit = any(
+            (re.search(rf"\b{re.escape(w)}\b", t_folded) and not re.search(rf"\b{re.escape(w)}\b", q_folded))
+            for w in AVOID
+        )
+        s = 0 if avoid_hit else 100
+        if channel.lower().rstrip().endswith("- topic"):
+            s += 4
+        if re.search(r"\bofficial\s*(?:music\s*)?audio\b", title, re.I):
+            s += 3
+        elif re.search(r"\bofficial\b", title, re.I):
+            s += 1
+        if q_words:
+            hay = set(t_folded.split()) | set(c_folded.split())
+            s += len(q_words & hay)
+        return s
+
+    return max(matches, key=score)
 
 
 def options(**extra):

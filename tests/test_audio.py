@@ -86,6 +86,27 @@ class Audio(unittest.TestCase):
         self.assertIn(b'value="http://h/api/audio?q=%s"', self.cgi("index")[1])   # the Integrations dialog
         self.assertNotIn(b"/api/audio", self.cgi("index", max_level="1")[1])
 
+    def test_first_starts_the_best_match_for_search_text(self):
+        status, job = self.json("api-audio", q="a band one", first="1")
+        self.assertEqual((status, job["id"], job["output"]), (202, "vAAAAAAAAAAA", "best"))
+        job = self.finished(job["id"])
+        self.assertEqual(job["status"], "done", job.get("error"))
+
+        sys.path.insert(0, str(ROOT / "app"))
+        import youtube_audio
+        picked = youtube_audio.best_match([
+            {"title": "Pull Me Under (Guitar Cover)", "channel": "GuitarGuy", "url": "https://www.youtube.com/watch?v=CCCCCCCCCCC"},
+            {"title": "Dream Theater - Pull Me Under (Official Video)", "channel": "Rhino", "url": "https://www.youtube.com/watch?v=DDDDDDDDDDD"},
+            {"title": "Pull Me Under", "channel": "Dream Theater - Topic", "url": "https://www.youtube.com/watch?v=EEEEEEEEEEE"},
+        ], "Dream Theater Pull Me Under")
+        self.assertEqual(picked["url"][-11:], "EEEEEEEEEEE")
+
+        live_song = youtube_audio.best_match([
+            {"title": "Oasis - Live Forever (Cover)", "channel": "SomeGuy", "url": "https://www.youtube.com/watch?v=CCCCCCCCCCC"},
+            {"title": "Oasis - Live Forever (Official Audio)", "channel": "Oasis", "url": "https://www.youtube.com/watch?v=EEEEEEEEEEE"},
+        ], "Oasis Live Forever")
+        self.assertEqual(live_song["url"][-11:], "EEEEEEEEEEE")
+
 
 if __name__ == "__main__":
     unittest.main()
