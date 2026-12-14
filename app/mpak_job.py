@@ -137,6 +137,9 @@ def run_upstream_raw(song_id, work):
             if tab.is_file() and raw.is_file() and raw.stat().st_size > 0:
                 return tab, raw, synced, data
         if attempt == DOWNLOAD_ATTEMPTS:
+            limited = next((r for l in reversed(seen) if (r := sources.rate_limit(l))), None)
+            if returncode != 0 and limited:
+                raise RuntimeError(limited)
             if why and "not a bot" in why and not os.environ.get("YOUTUBE_PROXY_URL"):
                 why += " (YouTube blocks datacenter addresses; set YOUTUBE_PROXY_URL to use a home proxy)"
             raise RuntimeError(f"Audio download failed: {why}" if why else "Audio download failed: no audio was produced"
@@ -249,7 +252,7 @@ def lite_job(song_id):
         gp_meta, tracks = gen_gp.fetch_all_tracks(song_id)
         gen_gp.generate_gp(tracks, gp_path, gp_meta)
     except Exception as e:
-        sys.exit(f"ERROR: Could not fetch the tab: {e}")
+        sys.exit(f"ERROR: Could not fetch the tab: {sources.rate_limit(e) or e}")
     check_points(gp_path, mix["points"])
     step(2, "Packing the Level 1 .mpak...", LITE_STEPS)
     out = Path(f"{base} (lite).mpak")

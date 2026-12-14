@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
 from server import Server  # noqa: E402  (it listens without looking up the host's name, which is slow on some Macs)
+import sources  # noqa: E402
 
 HITS = [{"songId": 320, "artist": "Johann Sebastian Bach", "title": "Bourre In E Minor", "tracks": []},
         {"songId": 321, "artist": "Johann Sebastian Bach", "title": "Bourre In E Minor (live)"}]
@@ -20,6 +21,12 @@ class Fake(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         SEEN.append((u.path, q))
+        if q["pattern"] in (["limited"], ["challenged"]):
+            self.send_response(403 if q["pattern"] == ["limited"] else 429)
+            if q["pattern"] == ["challenged"]:
+                self.send_header("x-gate", "challenge")
+            self.end_headers()
+            return
         body = json.dumps([] if q["pattern"] == ["nothing"] else HITS[: int(q["size"][0])]).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -98,6 +105,27 @@ class Search(unittest.TestCase):
         status, body = self.cgi("api-create", song="nothing")
         self.assertEqual(status, 400)
         self.assertIn("No song matches", json.loads(body)["error"])
+
+    def test_a_refused_search_names_the_server_and_is_not_a_502(self):
+        why = "Search failed: 127.0.0.1 is rate limiting us (HTTP 403)"
+        status, body = self.cgi("api-search", q="limited")
+        self.assertEqual((status, json.loads(body)["error"]), (503, why))
+        status, body = self.cgi("start", song="limited")
+        self.assertEqual(status, 503)
+        self.assertIn(why, body)
+        status, body = self.cgi("api-create", song="limited")
+        self.assertEqual((status, json.loads(body)["error"]), (400, why))
+
+    def test_a_browser_check_is_explained(self):
+        status, body = self.cgi("api-search", q="challenged")
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body)["error"], "Search failed: 127.0.0.1 is asking for a browser check, "
+                         "which this app cannot complete (HTTP 429). Try again later.")
+
+    def test_the_downloaders_refusal_names_the_server(self):
+        line = "requests.exceptions.HTTPError: 403 Client Error: Forbidden for url: https://tabs.example.test/api/meta/444"
+        self.assertEqual(sources.rate_limit(line), "tabs.example.test is rate limiting us (HTTP 403)")
+        self.assertIsNone(sources.rate_limit("404 Client Error: Not Found for url: https://tabs.example.test/api/meta/1"))
 
     def test_form_shows_results_for_text_and_starts_for_an_id(self):
         status, body = self.cgi("start", song="johann sebastian bach bourre in e minor")

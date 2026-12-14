@@ -7,9 +7,10 @@ the tab and the bar times from it, so the two always agree. `SOURCE_URL` overrid
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 UPSTREAM = Path(os.environ.get("UPSTREAM_DIR", "/opt/upstream"))
 
@@ -26,6 +27,31 @@ def upstream_base(upstream_dir=None):
 
 class SourceError(Exception):
     """The source is not usable (not configured) or did not answer."""
+
+
+RATE_LIMIT_CODES = (403, 429)   # a server that has had too many requests answers either
+# How the downloader's HTTP library words it, in its output and in the errors its functions raise.
+REFUSED = re.compile(r"\b(403|429) Client Error: .*?for url: (https?://\S+)")
+
+
+def rate_limit(error):
+    """Why a server refused a request, for the person to read, when `error` (an exception, or a line the downloader printed) is
+    such a refusal, else None. A browser check is told apart only from an exception: the downloader prints no headers."""
+    challenge = False
+    if isinstance(error, urllib.error.HTTPError):
+        code, url = error.code, error.geturl()
+        challenge = error.headers.get("x-gate") == "challenge"
+    else:
+        m = REFUSED.search(str(error))
+        if not m:
+            return None
+        code, url = int(m.group(1)), m.group(2)
+    if code not in RATE_LIMIT_CODES:
+        return None
+    host = urlsplit(url).hostname
+    if challenge:
+        return f"{host} is asking for a browser check, which this app cannot complete (HTTP {code}). Try again later."
+    return f"{host} is rate limiting us (HTTP {code})"
 
 
 class Source:

@@ -241,7 +241,7 @@
               "parameter": "q"
             }
           },
-          "502": {
+          "503": {
             "description": "The search did not answer.",
             "content": {
               "application/json": {
@@ -660,7 +660,7 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "502": {
+          "503": {
             "description": "The source did not answer.",
             "content": {
               "application/json": {

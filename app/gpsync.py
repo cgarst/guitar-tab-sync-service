@@ -226,6 +226,10 @@ class NeedsConfirmation(Exception):
         self.query, self.matches = query, matches
 
 
+def search_error(e):
+    return f"Search failed: {sources.rate_limit(e) or getattr(e, 'reason', e)}"
+
+
 def resolve_song(raw, first=False):
     """What the person typed -> (song id, matched or None, error). An ID or URL is used as is. Search text is looked up on
     the source, and no job starts from it until the caller has seen the artist and title: NeedsConfirmation carries the
@@ -239,7 +243,7 @@ def resolve_song(raw, first=False):
     try:
         hits = search_songs(raw, 5)
     except (urllib.error.URLError, OSError, ValueError, sources.SourceError) as e:
-        return None, None, f"Search failed: {getattr(e, 'reason', e)}"
+        return None, None, search_error(e)
     if not hits:
         return None, None, f"No song matches \"{raw}\"."
     if not first:
@@ -1350,7 +1354,7 @@ def api_audio():
     try:
         matches = search_videos(q)
     except RuntimeError as e:
-        return api_error(502, f"Search failed: {e}")
+        return api_error(503, f"Search failed: {e}")   # not 502: proxies replace its body with their own page
     if not matches:
         return api_error(400, f"No video matches \"{q}\".")
     if param("first") in ("1", "true"):
@@ -1375,7 +1379,7 @@ def api_search():
     except ValueError:
         api_error(400, "size must be a number.")
     except (urllib.error.URLError, OSError, sources.SourceError) as e:
-        api_error(502, f"Search failed: {getattr(e, 'reason', e)}")
+        api_error(503, search_error(e))   # not 502: proxies replace its body with their own page
 
 
 def api_list():
@@ -2047,8 +2051,8 @@ def results_page(query, lite=False):
     """Search text typed into the form: list what the source found, each with a button that starts the job."""
     try:
         hits = search_songs(query, 10)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        return page("Tab Sync Service", f'<p class="err">Search failed: {esc(getattr(e, "reason", e))}</p><p><a href="/">Back</a></p>', status=502)
+    except (urllib.error.URLError, OSError, ValueError, sources.SourceError) as e:
+        return page("Tab Sync Service", f'<p class="err">{esc(search_error(e))}</p><p><a href="/">Back</a></p>', status=503)
     rows = "".join(
         f'<li><span>{esc(h["artist"])} &ndash; <a href="{esc(h["url"])}" target="_blank" rel="noopener">{esc(h["title"])}</a> <span class="meta">#{h["song"]}</span></span>'
         f'<form method="post" action="/get" style="margin:0"><input type="hidden" name="song" value="{h["song"]}">'
