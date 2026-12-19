@@ -15,8 +15,9 @@ import urllib.request
 from urllib.parse import quote
 from pathlib import Path
 
-REPO = os.environ.get("GPYTSYNC_REPO", "teaqu/guitar-pro-youtube-sync")
-REF = os.environ.get("GPYTSYNC_VERSION", "latest")
+PINNED = json.loads(Path(__file__).with_name("downloader-pin.json").read_text(encoding="utf-8"))  # shared with the app builds
+REPO = os.environ.get("GPYTSYNC_REPO") or PINNED["repo"]
+REF = os.environ.get("GPYTSYNC_VERSION") or PINNED["tag"]  # a release tag, or "latest"
 BRANCH = os.environ.get("GPYTSYNC_BRANCH", "").strip()  # when set, track this branch instead of a release
 UPSTREAM = Path(os.environ.get("UPSTREAM_DIR", "/opt/upstream"))
 PYTHON = os.environ.get("UPSTREAM_PYTHON", "/opt/venv/bin/python")

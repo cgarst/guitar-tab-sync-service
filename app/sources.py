@@ -25,18 +25,24 @@ def upstream_base(upstream_dir=None):
     return m.group(0) if m else None
 
 
+# What the downloader sends (SONGSTERR_HEADERS in its utils.py). The source turns away a browser's User-Agent from a client
+# that is not one.
+HEADERS = {"User-Agent": "HTTP-Client/1.0", "Accept": "application/json, text/plain, */*", "Accept-Language": "en-US,en;q=0.9"}
+
+
 class SourceError(Exception):
     """The source is not usable (not configured) or did not answer."""
 
 
 RATE_LIMIT_CODES = (403, 429)   # a server that has had too many requests answers either
 # How the downloader's HTTP library words it, in its output and in the errors its functions raise.
-REFUSED = re.compile(r"\b(403|429) Client Error: .*?for url: (https?://\S+)")
+# Its own message for a browser check has no "for url:".
+REFUSED = re.compile(r"\b(403|429) Client Error: .*?(for url:|human check before returning data from) (https?://\S+)")
 
 
 def rate_limit(error):
     """Why a server refused a request, for the person to read, when `error` (an exception, or a line the downloader printed) is
-    such a refusal, else None. A browser check is told apart only from an exception: the downloader prints no headers."""
+    such a refusal, else None. In the downloader's output, a browser check is told apart only by its wording."""
     challenge = False
     if isinstance(error, urllib.error.HTTPError):
         code, url = error.code, error.geturl()
@@ -45,7 +51,8 @@ def rate_limit(error):
         m = REFUSED.search(str(error))
         if not m:
             return None
-        code, url = int(m.group(1)), m.group(2)
+        code, url = int(m.group(1)), m.group(3)
+        challenge = m.group(2) != "for url:"
     if code not in RATE_LIMIT_CODES:
         return None
     host = urlsplit(url).hostname
@@ -81,7 +88,7 @@ class Source:
     def search(self, query, size=10):
         """Songs matching `query`: [{song, artist, title, url}], best match first. Raises URLError/OSError/ValueError on failure."""
         url = f"{self.base_url}/api/songs?size={int(size)}&pattern={quote(query)}"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (guitar-tab-sync-service)"})
+        req = urllib.request.Request(url, headers=HEADERS)
         with urllib.request.urlopen(req, timeout=15) as r:
             found = json.load(r)
         return [{"song": str(h["songId"]), "artist": h.get("artist", ""), "title": h.get("title", ""),

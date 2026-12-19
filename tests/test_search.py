@@ -125,6 +125,10 @@ class Search(unittest.TestCase):
     def test_the_downloaders_refusal_names_the_server(self):
         line = "requests.exceptions.HTTPError: 403 Client Error: Forbidden for url: https://tabs.example.test/api/meta/444"
         self.assertEqual(sources.rate_limit(line), "tabs.example.test is rate limiting us (HTTP 403)")
+        line = ("requests.exceptions.HTTPError: 429 Client Error: The site asked for a human check before returning data "
+                "from https://tabs.example.test/api/meta/444. Open the song and try again.")
+        self.assertEqual(sources.rate_limit(line), "tabs.example.test is asking for a browser check, which this app cannot "
+                         "complete (HTTP 429). Try again later.")
         self.assertIsNone(sources.rate_limit("404 Client Error: Not Found for url: https://tabs.example.test/api/meta/1"))
 
     def test_form_shows_results_for_text_and_starts_for_an_id(self):

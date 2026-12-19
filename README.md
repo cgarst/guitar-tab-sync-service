@@ -109,8 +109,8 @@ choose audio files, or both, and select **Add stems**. The job makes `<name> (cu
    # Host port to publish.
    # GPSYNC_PORT=8080
 
-   # Pinned version of the tab and audio downloader. Set it to latest to follow new releases.
-   # GPYTSYNC_VERSION=v1.2.3   (used only when GPYTSYNC_BRANCH is empty)
+   # The tab and audio downloader's release is pinned in app/downloader-pin.json. Set GPYTSYNC_VERSION to another release tag,
+   # or to latest to follow new releases (used only when GPYTSYNC_BRANCH is empty).
 
    # Use another tab and audio downloader repo, and/or track one of its branches instead of a release (overrides GPYTSYNC_VERSION;
    # each start installs the branch's newest commit).
@@ -226,7 +226,7 @@ tools, the script opens their installer; run the script again afterward. For sig
 [`desktop/build.py`](desktop/build.py).
 
 The desktop build bundles the release of the tab and audio downloader pinned in
-[`desktop/fetch_runtime.py`](desktop/fetch_runtime.py). To bundle the newest commit of another repository or branch
+[`app/downloader-pin.json`](app/downloader-pin.json). To bundle the newest commit of another repository or branch
 instead, create `scripts/upstream.conf`, which Git ignores, with one address in it:
 
 ```

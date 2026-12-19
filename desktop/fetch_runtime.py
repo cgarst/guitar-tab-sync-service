@@ -38,9 +38,9 @@ VC_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_atomic_wait.dll", "vcr
 # For aligning supplied stems (app/align.py). The last line with wheels for macOS older than 14 only, and the one nearest
 # to Android's (android/app/build.gradle.kts).
 NUMPY = "numpy==1.26.4"
-UPSTREAM_REPO = "teaqu/guitar-pro-youtube-sync"
-UPSTREAM_TAG = "v1.2.3"
-UPSTREAM_COMMIT = "fa6a05ae9e90c0ee44ace5b8e45c8190db742761"
+# The pinned release of the downloader, shared with the Docker image (app/update.py).
+PINNED = json.loads((ROOT / "app" / "downloader-pin.json").read_text(encoding="utf-8"))
+UPSTREAM_REPO, UPSTREAM_TAG, UPSTREAM_COMMIT = PINNED["repo"], PINNED["tag"], PINNED["commit"]
 
 PYTHON_RELEASE = "20261201"
 PYTHON_VERSION = "3.12.16"
